@@ -1,0 +1,75 @@
+"""Settings read from environment variables, validated at startup."""
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = "postgresql://agent:agent@postgres:5432/agent"
+    redis_url: str = "redis://redis:6379/0"
+    lease_seconds: int = 15
+    heartbeat_seconds: int = 5
+    worker_slots: int = 50
+    max_steps: int = 10
+    llm_max_attempts: int = 3
+    crash_after_tool_call: float = 0.0
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
+        env = os.environ if env is None else env
+        defaults = cls()
+        settings = cls(
+            database_url=env.get("DATABASE_URL", defaults.database_url),
+            redis_url=env.get("REDIS_URL", defaults.redis_url),
+            lease_seconds=_int(env, "LEASE_SECONDS", defaults.lease_seconds),
+            heartbeat_seconds=_int(
+                env, "HEARTBEAT_SECONDS", defaults.heartbeat_seconds
+            ),
+            worker_slots=_int(env, "WORKER_SLOTS", defaults.worker_slots),
+            max_steps=_int(env, "MAX_STEPS", defaults.max_steps),
+            llm_max_attempts=_int(
+                env, "LLM_MAX_ATTEMPTS", defaults.llm_max_attempts
+            ),
+            crash_after_tool_call=_float(
+                env, "CRASH_AFTER_TOOL_CALL", defaults.crash_after_tool_call
+            ),
+        )
+        settings._validate()
+        return settings
+
+    def _validate(self) -> None:
+        if self.heartbeat_seconds >= self.lease_seconds:
+            raise ValueError(
+                "HEARTBEAT_SECONDS must be shorter than LEASE_SECONDS"
+            )
+        for name, value in (
+            ("WORKER_SLOTS", self.worker_slots),
+            ("MAX_STEPS", self.max_steps),
+            ("LLM_MAX_ATTEMPTS", self.llm_max_attempts),
+        ):
+            if value < 1:
+                raise ValueError(f"{name} must be at least 1")
+        if not 0.0 <= self.crash_after_tool_call <= 1.0:
+            raise ValueError("CRASH_AFTER_TOOL_CALL must be between 0 and 1")
+
+
+def _int(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+
+
+def _float(env: Mapping[str, str], name: str, default: float) -> float:
+    raw = env.get(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, got {raw!r}") from None
