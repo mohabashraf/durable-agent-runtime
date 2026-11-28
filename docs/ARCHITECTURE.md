@@ -447,10 +447,29 @@ A failed check becomes a tool error that the LLM sees on its next turn; nothing 
 - **Faults** (env rate, or forced per request with `X-Fault`): `slow`, `timeout`, `rate_limit` (429 + `Retry-After`), `bad_json`.
 
 ### fake-payments (FR8, D15)
-- `POST /refunds` with `Idempotency-Key`, `{order_id, amount}` → `{refund_id}`. A repeated key returns the stored response.
-- `GET /ledger` → all refunds (chaos audit).
-- **Faults:** `FAIL_BEFORE_COMMIT_RATE`, `FAIL_AFTER_COMMIT_RATE` (commits, then 500 or hangs), `LATENCY_MS`.
-- Storage: SQLite on a Docker volume. The runtime has no access to it.
+
+`services/fake_payments/`. Its own container and its own SQLite file on the `payments-data` volume. The runtime reaches it only over HTTP.
+
+| Request | Response |
+| --- | --- |
+| `POST /refunds` + `Idempotency-Key`, body `{order_id, amount}` | `201 {refund_id, order_id, amount, status}`, header `Idempotent-Replayed: false` |
+| Same key, same body again | The **original** response, `Idempotent-Replayed: true`; nothing new is paid |
+| Same key, different body | `409`; nothing paid |
+| No `Idempotency-Key` | `400` |
+| `amount` not a positive integer (80.5, 0, "80") | `422` (A10) |
+| `GET /ledger` | Every refund with its key, in order (chaos audit) |
+
+**Failure modes**, chosen per request: the `X-Fault` header wins, otherwise the configured rates apply (seeded RNG via `SEED`).
+
+| Fault | Behaviour | Proves |
+| --- | --- | --- |
+| `before_commit` | `503`, nothing written | A retry pays exactly once |
+| `after_commit_500` | Refund **committed**, then `500` | A retry with the same key returns the original and does not pay again |
+| `after_commit_hang` | Refund committed, then waits `HANG_SECONDS` (default 30), then `500` | The runtime's client timeout plus retry is safe |
+
+Settings: `PAYMENTS_DB_PATH`, `LATENCY_MS`, `FAIL_BEFORE_COMMIT_RATE`, `FAIL_AFTER_COMMIT_RATE`, `HANG_SECONDS`, `SEED`. Compose maps the rates from `PAYMENTS_*` env vars so the chaos run can turn them on.
+
+**The guard is the `UNIQUE (idempotency_key)` constraint, not a "look up first" check.** An insert that hits the constraint falls back to returning the stored refund. That holds even if two requests race. Removing the constraint makes five tests fail (verified by a mutation check).
 
 ## 8. API
 

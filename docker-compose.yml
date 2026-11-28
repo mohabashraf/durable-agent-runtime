@@ -34,6 +34,30 @@ services:
       redis:
         condition: service_healthy
 
+  # Behaves like an external payment API (D15). Only reachable over HTTP.
+  fake-payments:
+    build:
+      context: .
+      target: runtime
+    command: >-
+      uvicorn services.fake_payments.main:app --host 0.0.0.0 --port 8001
+    environment:
+      PAYMENTS_DB_PATH: /data/payments.db
+      LATENCY_MS: ${PAYMENTS_LATENCY_MS:-0}
+      FAIL_BEFORE_COMMIT_RATE: ${PAYMENTS_FAIL_BEFORE_COMMIT_RATE:-0}
+      FAIL_AFTER_COMMIT_RATE: ${PAYMENTS_FAIL_AFTER_COMMIT_RATE:-0}
+    volumes:
+      - payments-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   # Tests and lint run here, never on the host:
   #   docker compose run --rm tests
   #   docker compose run --rm tests ruff check .
@@ -52,3 +76,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+volumes:
+  payments-data:

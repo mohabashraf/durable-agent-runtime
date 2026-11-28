@@ -63,7 +63,7 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["app"]
+source = ["app", "services"]
 
 [tool.coverage.report]
 fail_under = 90

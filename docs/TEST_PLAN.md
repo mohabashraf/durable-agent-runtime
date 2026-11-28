@@ -66,9 +66,14 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [ ] T36 `unit` Wording varies across calls; a seed makes it reproducible in tests
 
 ### FR8 — Fake payments
-- [ ] T37 `integration` The same `Idempotency-Key` returns the same refund and writes one ledger row
-- [ ] T38 `integration` Fail-before-commit leaves no row; fail-after-commit leaves a row and returns an error
-- [ ] T39 `integration` `GET /ledger` lists every refund
+- [x] T37 `integration` The same `Idempotency-Key` returns the same refund and writes one ledger row
+- [x] T38 `integration` Fail-before-commit leaves no row; fail-after-commit leaves a row and returns an error
+- [x] T39 `integration` `GET /ledger` lists every refund
+- [x] T58 `integration` A refund without `Idempotency-Key` is rejected with 400 and pays nothing
+- [x] T59 `integration` Amounts must be positive integer minor units: 80.5, 0, -100 and "80" are rejected with 422 (A10)
+- [x] T60 `integration` Reusing a key with a different body returns 409 and pays nothing new
+- [x] T61 `integration` 10 concurrent retries with the same key pay once and all return the same refund
+- [x] T62 `integration` Refunds survive a service restart (SQLite on a volume)
 
 ### FR9 — Guardrails
 - [ ] T40 `unit` A refund for an order not looked up in this run is rejected

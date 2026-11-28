@@ -21,4 +21,5 @@ CMD ["pytest", "--cov", "--cov-report=term-missing"]
 FROM base AS runtime
 RUN pip install --no-cache-dir -r /tmp/req.txt
 COPY app ./app
+COPY services ./services
 CMD ["uvicorn", "app.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
