@@ -378,8 +378,20 @@ sequenceDiagram
 - Up to 3 attempts per LLM step (A8), counted in `run_steps.attempts`, so a crash mid-retry doesn't reset the count.
 - Invalid tool JSON counts as a failed attempt and is sent back to the model with the parse error (A12).
 
-### Approval resume
-`park_for_approval` writes, in one fenced transaction: the approval row (`pending`), an `approval` step (`started`), the run as `waiting_approval`, and a cleared lease. `POST /approvals/{id}` moves the approval to `approved` or `rejected` and the run to `queued`, also in one transaction. The resuming worker completes the approval step with the decision. If approved, it executes the refund (after checkpoint 2). If rejected, it records a tool error ("rejected by a human") for the LLM.
+### Approval resume (FR4, D23)
+
+`park_for_approval` writes, in one fenced transaction: the approval row (`pending`), an `approval` step (`started`, its input is the proposed tool call), and the run as `waiting_approval` with the lease cleared. No worker holds a waiting run. `POST /approvals/{id}` sets the decision and re-queues the run in one transaction.
+
+When a worker claims it again, `_resume_approval` reads the decision:
+
+| Decision | What happens | Journal after |
+| --- | --- | --- |
+| pending | Back to `waiting_approval`, nothing paid | approval still `started` |
+| rejected | Tool error `rejected_by_human` to the LLM, which tells the customer | approval `{"decision": "rejected"}`, tool step with the error |
+| approved, customer wrote meanwhile | Refund decision superseded, LLM re-asked (checkpoint 2) | llm `superseded`, approval `{"decision": "approved", "superseded": true}` |
+| approved | Policy again under the order lock (threshold waived), then reserve and pay | approval `{"decision": "approved"}`, tool step `{run_id}:{seq}` |
+
+Mutation-checked: ignoring the rejection, treating pending as decided, skipping checkpoint 2, skipping the policy re-check, paying without a reservation, and the original drift (routing the approval step to plain tool resume) are each caught.
 
 ### New customer messages while the run works (A11, D2, D20)
 

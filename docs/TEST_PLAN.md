@@ -43,9 +43,9 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 ### FR4 — Human approval
 - [x] T20 `unit` A refund exactly at the limit needs no approval; one minor unit above does (A2 boundary)
 - [x] T21 `integration` A refund above the limit moves the run to `waiting_approval` and releases the lease
-- [ ] T22 `e2e` Approve: the refund executes once and the run completes
-- [ ] T23 `e2e` Reject: no refund, the LLM is told, the customer gets a reply
-- [ ] T24 `e2e` A message arriving during `waiting_approval` triggers a re-ask before the refund executes (A11)
+- [x] T22 `e2e` Approve: the refund executes once and the run completes
+- [x] T23 `e2e` Reject: no refund, the LLM is told, the customer gets a reply
+- [x] T24 `e2e` A message arriving during `waiting_approval` triggers a re-ask before the refund executes (A11)
 
 ### FR5 — Reply streaming
 - [ ] T25 `integration` Tokens are appended to `run:{id}` in order
@@ -90,6 +90,11 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T68 `integration` A resumed booking does not book twice; lookups are scoped to the tenant
 - [x] T69 `integration` A run that fails with unread customer messages queues a new run for them; with none unread it queues nothing
 - [x] T70 `unit` A reply is placed in the prompt where it was generated, before any message that arrived while it was written
+
+### Approval resume (D23)
+- [x] T71 `integration` An approved refund still goes through the policy re-check: if the order was refunded elsewhere during the wait, nothing is over-paid
+- [x] T72 `integration` A run claimed while its approval is still pending goes back to waiting and pays nothing
+- [x] T73 `integration` A crash right after an approved payment still pays exactly once; deciding one approval leaves other parked runs untouched
 
 ### A11 — Messages while the agent works
 - [x] T46 `integration` A message arriving before an LLM call is included in that call

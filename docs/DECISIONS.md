@@ -26,6 +26,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D20 | Message insert and run completion both lock the conversation | Accepted | 2026-11-28 |
 | D21 | Fake LLM speaks the OpenAI chat-completions format | Accepted | 2026-11-28 |
 | D22 | Everything runs in Docker (Colima locally); images pinned | Accepted | 2026-11-28 |
+| D23 | An approval waives only the threshold; policy and checkpoint 2 run again on resume | Accepted | 2026-11-29 |
 
 ---
 
@@ -224,3 +225,18 @@ The common pattern: when two things can happen at the same moment, make them tak
 - **Rejected:**
   - A local virtualenv plus a pre-commit hook: a second environment that can drift.
   - Exposing database ports to the host: conflicts, and not needed.
+
+---
+
+## Approvals
+
+### D23 — An approval waives only the threshold; policy and checkpoint 2 run again on resume (Accepted 2026-11-29)
+- **Rule:** when a parked run is resumed, the worker reads the approval:
+  - **pending** (shouldn't happen): the run goes back to `waiting_approval`; nothing is paid.
+  - **rejected:** the approval step completes with `{"decision": "rejected"}`, and a tool error (`rejected_by_human`) goes to the LLM, which tells the customer.
+  - **approved:** first checkpoint 2. If the customer wrote meanwhile, the refund decision is superseded and the LLM is asked again. A new refund proposal would need a new approval. Then the full policy runs again under the order lock with fresh refunded totals; only the approval threshold is waived. Then the usual reserve-then-pay path, with the key `{run_id}:{tool step seq}`.
+- **Why:** an approval can be hours old. In that time the customer may say "never mind", and the order may be partly refunded by another conversation. "Approved" means "a human allows this amount above the limit", not "pay whatever happens".
+- **Drift found and fixed (2026-11-29):** before this step, the loop's resume branch sent *every* non-LLM started step to the tool-resume path. A resumed approval step would have been paid **with no policy check, no reservation, and even if rejected**. The first T23 run proved it: a rejected $500 refund appeared in the ledger. The approval step now has its own branch, and a mutation that restores the old routing is caught by T22.
+- **Rejected:**
+  - Paying on approval without re-checking: over-pays after concurrent refunds.
+  - Keeping an approval valid after the customer changed their mind: acts on a stale decision.

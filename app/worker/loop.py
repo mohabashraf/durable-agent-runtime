@@ -87,6 +87,9 @@ class AgentLoop:
                 if last.kind == "llm":
                     if not await self._decide(claim, run, steps, last):
                         return
+                elif last.kind == "approval":
+                    if not await self._resume_approval(claim, run, steps):
+                        return
                 else:
                     await self._resume_tool(claim, run, last)
                 continue
@@ -260,20 +263,84 @@ class AgentLoop:
                 await self._park(conn, claim, run, seq, step_input, decision)
                 return False
             arguments = decision.arguments
-            # Intent before effect: the step and the reservation commit
-            # before the provider is called (D3, D19).
-            await journal.insert_step(
-                conn, claim.run_id, seq, "tool", "started", step_input
-            )
-            await conn.execute(
-                "INSERT INTO refunds "
-                "(run_id, step_seq, order_id, amount, status) "
-                "VALUES ($1, $2, $3, $4, 'reserved')",
+            await _reserve(conn, claim, seq, step_input, arguments)
+        await self._pay(claim, seq, arguments)
+        return True
+
+    async def _resume_approval(
+        self, claim: Claim, run: RunContext, steps: list[Step]
+    ) -> bool:
+        """Continue after a human decided (FR4). False if still pending.
+
+        Approved does not mean "pay blindly": hours may have passed, so
+        the customer may have changed their mind (checkpoint 2) and the
+        order may have been refunded elsewhere. Policy runs again under
+        the order lock; only the approval threshold is waived.
+        """
+        waiting = steps[-1]
+        decided = next(
+            s
+            for s in reversed(steps)
+            if s.kind == "llm" and s.seq < waiting.seq
+        )
+        seq = journal.next_seq(steps)
+        tool_input = waiting.input
+        async with fenced(self.pool, claim) as conn:
+            status = await conn.fetchval(
+                "SELECT status FROM approvals "
+                "WHERE run_id = $1 AND step_seq = $2",
                 claim.run_id,
-                seq,
-                arguments["order_id"],
-                arguments["amount"],
+                waiting.seq,
             )
+            if status == "pending":
+                await _wait_for_approval(conn, claim)
+                return False
+            if status == "rejected":
+                await journal.complete_step(
+                    conn, claim.run_id, waiting.seq, {"decision": "rejected"}
+                )
+                await journal.insert_step(
+                    conn,
+                    claim.run_id,
+                    seq,
+                    "tool",
+                    "completed",
+                    tool_input,
+                    {
+                        "error": "a human reviewer rejected this refund",
+                        "reason": "rejected_by_human",
+                    },
+                )
+                return True
+            if await self._superseded(conn, claim, run, decided):
+                await journal.complete_step(
+                    conn,
+                    claim.run_id,
+                    waiting.seq,
+                    {"decision": "approved", "superseded": True},
+                )
+                return True
+            await journal.complete_step(
+                conn, claim.run_id, waiting.seq, {"decision": "approved"}
+            )
+            facts = await tools.order_facts(conn, _looked_up_order_ids(steps))
+            decision = evaluate(
+                "issue_refund", tool_input["arguments"], run.tenant, facts
+            )
+            if isinstance(decision, Rejected):
+                await journal.insert_step(
+                    conn,
+                    claim.run_id,
+                    seq,
+                    "tool",
+                    "completed",
+                    tool_input,
+                    decision.as_tool_result(),
+                )
+                return True
+            # Allowed, or NeedsApproval which the human just granted.
+            arguments = decision.arguments
+            await _reserve(conn, claim, seq, tool_input, arguments)
         await self._pay(claim, seq, arguments)
         return True
 
@@ -324,12 +391,7 @@ class AgentLoop:
         await journal.insert_step(
             conn, claim.run_id, seq, "approval", "started", step_input
         )
-        await conn.execute(
-            "UPDATE runs SET status = 'waiting_approval', "
-            "lease_owner = NULL, lease_expires_at = NULL, updated_at = now() "
-            "WHERE id = $1",
-            claim.run_id,
-        )
+        await _wait_for_approval(conn, claim)
 
     # --- endings -----------------------------------------------------------
 
@@ -412,6 +474,32 @@ class AgentLoop:
                 allowed_tools=frozenset(row["allowed_tools"]),
             ),
         )
+
+
+async def _reserve(conn, claim, seq, step_input, arguments) -> None:
+    """Intent before effect (D3, D19): the started step and the reserved
+    amount commit before the payment provider is called."""
+    await journal.insert_step(
+        conn, claim.run_id, seq, "tool", "started", step_input
+    )
+    await conn.execute(
+        "INSERT INTO refunds (run_id, step_seq, order_id, amount, status) "
+        "VALUES ($1, $2, $3, $4, 'reserved')",
+        claim.run_id,
+        seq,
+        arguments["order_id"],
+        arguments["amount"],
+    )
+
+
+async def _wait_for_approval(conn, claim) -> None:
+    """Release the run so no worker holds it while a human decides."""
+    await conn.execute(
+        "UPDATE runs SET status = 'waiting_approval', "
+        "lease_owner = NULL, lease_expires_at = NULL, updated_at = now() "
+        "WHERE id = $1",
+        claim.run_id,
+    )
 
 
 async def _lock_conversation(conn: asyncpg.Connection, run) -> None:
