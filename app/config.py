@@ -22,6 +22,7 @@ class Settings:
     stream_block_ms: int = 5000  # SSE wait for new events before a check
     otel_endpoint: str = ""  # OTLP/HTTP base URL; empty = no export
     seed_demo_data: bool = False  # demo tenant and orders (FR11)
+    metrics_port: int = 0  # worker /metrics port; 0 = not served
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -58,6 +59,7 @@ class Settings:
             ),
             seed_demo_data=env.get("SEED_DEMO_DATA", "").lower()
             in ("1", "true", "yes"),
+            metrics_port=_int(env, "METRICS_PORT", defaults.metrics_port),
         )
         settings._validate()
         return settings

@@ -18,15 +18,22 @@ import json
 import logging
 import os
 import random
+import time
 import uuid
 from dataclasses import dataclass
 
 import asyncpg
+from opentelemetry import trace
 from redis.exceptions import RedisError
 
+from app import metrics
 from app.agent import tools
 from app.agent.llm_client import LLMClient, LLMUnavailableError
-from app.agent.payments_client import PaymentRejectedError, PaymentsClient
+from app.agent.payments_client import (
+    PaymentRejectedError,
+    PaymentsClient,
+    PaymentUnavailableError,
+)
 from app.agent.policy import (
     LLM_FAILURE_REASONS,
     NeedsApproval,
@@ -38,6 +45,7 @@ from app.agent.policy import (
 from app.agent.prompt import build_messages, tool_specs
 from app.config import Settings
 from app.streaming import ReplyStream
+from app.telemetry import context_from, tracer
 from app.worker import journal
 from app.worker.journal import Step
 from app.worker.lease import Claim, fenced
@@ -61,6 +69,7 @@ def maybe_crash(probability: float, rng: random.Random, exit=os._exit):
 class RunContext:
     conversation_id: uuid.UUID
     tenant: TenantPolicy
+    trace_context: dict | None = None  # from the creating request (D25)
 
 
 class AgentLoop:
@@ -85,6 +94,16 @@ class AgentLoop:
 
     async def drive(self, claim: Claim) -> None:
         run = await self._load_run(claim)
+        # One trace per run: every worker that claims it, including one
+        # resuming after a crash, continues the API request's trace.
+        with tracer.start_as_current_span(
+            "run", context=context_from(run.trace_context)
+        ) as span:
+            span.set_attribute("run.id", str(claim.run_id))
+            span.set_attribute("run.epoch", claim.epoch)
+            await self._drive(claim, run)
+
+    async def _drive(self, claim: Claim, run: RunContext) -> None:
         while True:
             steps = await journal.load_steps(self.pool, claim.run_id)
             live = [s for s in steps if s.status != "superseded"]
@@ -153,8 +172,13 @@ class AgentLoop:
         # Text already shown for this step must be discarded if it is
         # regenerated: after a crash (resume) or a mid-stream retry.
         state = {"reset_first": resume is not None, "streamed": False}
+        started = time.perf_counter()
+        first_token = []
 
         async def on_token(text: str) -> None:
+            if not first_token:
+                first_token.append(True)
+                metrics.LLM_TTFT.observe(time.perf_counter() - started)
             if state["reset_first"]:
                 await self._emit("reset", claim.run_id, seq)
                 state["reset_first"] = False
@@ -162,18 +186,31 @@ class AgentLoop:
             await self._emit("token", claim.run_id, seq, text)
 
         async def on_retry() -> None:
+            metrics.LLM_RETRIES.inc()
             if state["streamed"]:
                 state["reset_first"] = True
                 state["streamed"] = False
 
-        try:
-            reply = await self.llm.complete(
-                prompt,
-                tool_specs(run.tenant.allowed_tools),
-                on_token=on_token,
-                on_retry=on_retry,
+        with tracer.start_as_current_span("llm.call") as span:
+            span.set_attribute("llm.step", seq)
+            span.set_attribute("llm.resumed", resume is not None)
+            try:
+                reply = await self.llm.complete(
+                    prompt,
+                    tool_specs(run.tenant.allowed_tools),
+                    on_token=on_token,
+                    on_retry=on_retry,
+                )
+            except LLMUnavailableError:
+                outcome = "unavailable"
+                reply = None
+            else:
+                outcome = "tool_call" if reply.tool_call else "text"
+            span.set_attribute("llm.outcome", outcome)
+            metrics.LLM_DURATION.labels(outcome).observe(
+                time.perf_counter() - started
             )
-        except LLMUnavailableError:
+        if reply is None:
             await self._fail(claim, run, newest)
             return False
         if reply.tool_call:
@@ -211,7 +248,7 @@ class AgentLoop:
                 claim, run, steps, decided, seq, step_input
             )
 
-        decision = evaluate(call["name"], call["arguments"], run.tenant, {})
+        decision = _evaluate(call["name"], call["arguments"], run.tenant, {})
         async with fenced(self.pool, claim) as conn:
             side_effect = call["name"] == "book_appointment"
             if side_effect and await self._superseded(
@@ -220,6 +257,7 @@ class AgentLoop:
                 return True
             if isinstance(decision, Rejected):
                 output = decision.as_tool_result()
+                metrics.TOOL_CALLS.labels(call["name"], "rejected").inc()
             else:
                 output = await self._local_tool(
                     conn, claim, run, seq, call["name"], decision.arguments
@@ -236,13 +274,28 @@ class AgentLoop:
         return True
 
     async def _local_tool(self, conn, claim, run, seq, name, arguments):
-        if name == "lookup_order":
-            return await tools.lookup_order(
-                conn, run.tenant.tenant_id, arguments["order_id"]
-            )
-        return await tools.book_appointment(
-            conn, claim.run_id, seq, run.tenant.tenant_id, arguments["slot"]
+        started = time.perf_counter()
+        with tracer.start_as_current_span(f"tool.{name}") as span:
+            span.set_attribute("tool.step", seq)
+            if name == "lookup_order":
+                output = await tools.lookup_order(
+                    conn, run.tenant.tenant_id, arguments["order_id"]
+                )
+            else:
+                output = await tools.book_appointment(
+                    conn,
+                    claim.run_id,
+                    seq,
+                    run.tenant.tenant_id,
+                    arguments["slot"],
+                )
+            outcome = "error" if "error" in output else "ok"
+            span.set_attribute("tool.outcome", outcome)
+        metrics.TOOL_CALLS.labels(name, outcome).inc()
+        metrics.TOOL_DURATION.labels(name).observe(
+            time.perf_counter() - started
         )
+        return output
 
     async def _resume_tool(
         self, claim: Claim, run: RunContext, step: Step
@@ -271,10 +324,11 @@ class AgentLoop:
             if await self._superseded(conn, claim, run, decided):
                 return True
             facts = await tools.order_facts(conn, _looked_up_order_ids(steps))
-            decision = evaluate(
+            decision = _evaluate(
                 "issue_refund", step_input["arguments"], run.tenant, facts
             )
             if isinstance(decision, Rejected):
+                metrics.REFUNDS.labels("rejected_by_policy").inc()
                 await journal.insert_step(
                     conn,
                     claim.run_id,
@@ -287,11 +341,15 @@ class AgentLoop:
                 return True
             parked = isinstance(decision, NeedsApproval)
             if parked:
-                await self._park(conn, claim, run, seq, step_input, decision)
+                waited = await self._park(
+                    conn, claim, run, seq, step_input, decision
+                )
             else:
                 arguments = decision.arguments
                 await _reserve(conn, claim, seq, step_input, arguments)
         if parked:
+            metrics.REFUNDS.labels("parked").inc()
+            _finished("waiting_approval", waited)
             await self._emit("end", claim.run_id, "waiting_approval")
             return False
         await self._pay(claim, seq, arguments)
@@ -326,6 +384,7 @@ class AgentLoop:
                 await _wait_for_approval(conn, claim)
                 return False
             if status == "rejected":
+                metrics.REFUNDS.labels("rejected_by_human").inc()
                 await journal.complete_step(
                     conn, claim.run_id, waiting.seq, {"decision": "rejected"}
                 )
@@ -354,10 +413,11 @@ class AgentLoop:
                 conn, claim.run_id, waiting.seq, {"decision": "approved"}
             )
             facts = await tools.order_facts(conn, _looked_up_order_ids(steps))
-            decision = evaluate(
+            decision = _evaluate(
                 "issue_refund", tool_input["arguments"], run.tenant, facts
             )
             if isinstance(decision, Rejected):
+                metrics.REFUNDS.labels("rejected_by_policy").inc()
                 await journal.insert_step(
                     conn,
                     claim.run_id,
@@ -376,11 +436,26 @@ class AgentLoop:
 
     async def _pay(self, claim: Claim, seq: int, arguments: dict) -> None:
         key = f"{claim.run_id}:{seq}"
-        try:
-            result = await self.payments.refund(
-                key, arguments["order_id"], arguments["amount"]
-            )
-        except PaymentRejectedError as exc:
+        started = time.perf_counter()
+        with tracer.start_as_current_span("payment.refund") as span:
+            span.set_attribute("payment.idempotency_key", key)
+            span.set_attribute("payment.order_id", arguments["order_id"])
+            span.set_attribute("payment.amount", arguments["amount"])
+            try:
+                result = await self.payments.refund(
+                    key, arguments["order_id"], arguments["amount"]
+                )
+            except PaymentRejectedError as exc:
+                outcome, result, rejection = "rejected", None, exc
+            except PaymentUnavailableError:
+                _paid(span, "unavailable", started)
+                raise
+            else:
+                outcome, rejection = "ok", None
+            _paid(span, outcome, started)
+        if rejection is not None:
+            metrics.REFUNDS.labels("released").inc()
+            exc = rejection
             async with fenced(self.pool, claim) as conn:
                 await _set_refund(conn, claim.run_id, seq, "released", None)
                 await journal.complete_step(
@@ -394,6 +469,7 @@ class AgentLoop:
             await _set_refund(
                 conn, claim.run_id, seq, "issued", result["refund_id"]
             )
+            metrics.REFUNDS.labels("issued").inc()
             await journal.complete_step(
                 conn,
                 claim.run_id,
@@ -421,7 +497,7 @@ class AgentLoop:
         await journal.insert_step(
             conn, claim.run_id, seq, "approval", "started", step_input
         )
-        await _wait_for_approval(conn, claim)
+        return await _wait_for_approval(conn, claim)
 
     # --- endings -----------------------------------------------------------
 
@@ -434,12 +510,19 @@ class AgentLoop:
         the API starts a new run for it. Returns True if completed.
         """
         text = step.output["text"]
-        async with fenced(self.pool, claim) as conn:
-            await _lock_conversation(conn, run)
-            unseen = await _has_unseen(conn, run, step.seen_up_to)
-            message_id = await _save_reply(conn, claim, run, text, step.seq)
-            if not unseen:
-                await _end_run(conn, claim, "completed")
+        with tracer.start_as_current_span("reply.save") as span:
+            span.set_attribute("reply.step", step.seq)
+            async with fenced(self.pool, claim) as conn:
+                await _lock_conversation(conn, run)
+                unseen = await _has_unseen(conn, run, step.seen_up_to)
+                message_id = await _save_reply(
+                    conn, claim, run, text, step.seq
+                )
+                if not unseen:
+                    took = await _end_run(conn, claim, "completed")
+            span.set_attribute("run.completed", not unseen)
+        if not unseen:
+            _finished("completed", took)
         await self._emit("done", claim.run_id, step.seq, message_id, text)
         if not unseen:
             await self._emit("end", claim.run_id, "completed")
@@ -456,7 +539,7 @@ class AgentLoop:
             message_id = await _save_reply(
                 conn, claim, run, FAILURE_REPLY, None
             )
-            await _end_run(conn, claim, "failed")
+            took = await _end_run(conn, claim, "failed")
             if await _has_unseen(conn, run, seen):
                 await conn.execute(
                     "INSERT INTO runs (id, conversation_id, status) "
@@ -464,6 +547,7 @@ class AgentLoop:
                     uuid.uuid4(),
                     run.conversation_id,
                 )
+        _finished("failed", took)
         await self._emit("done", claim.run_id, None, message_id, FAILURE_REPLY)
         await self._emit("end", claim.run_id, "failed")
 
@@ -472,6 +556,7 @@ class AgentLoop:
         try:
             await getattr(self.stream, event)(*args)
         except RedisError as exc:
+            metrics.STREAM_ERRORS.inc()
             log.warning("stream %s for run %s lost: %r", event, args[0], exc)
 
     async def _superseded(
@@ -493,6 +578,9 @@ class AgentLoop:
         if not await _has_unseen(conn, run, decided.seen_up_to):
             return False
         await journal.supersede_step(conn, claim.run_id, decided.seq)
+        metrics.SUPERSEDED.inc()
+        tracer_span = trace.get_current_span()
+        tracer_span.add_event("decision superseded", {"step": decided.seq})
         return True
 
     async def _reply_saved(self, claim: Claim, step_seq: int) -> bool:
@@ -506,7 +594,7 @@ class AgentLoop:
     async def _load_run(self, claim: Claim) -> RunContext:
         row = await self.pool.fetchrow(
             "SELECT c.id AS conversation_id, t.id AS tenant_id, "
-            "t.refund_approval_limit, t.allowed_tools "
+            "t.refund_approval_limit, t.allowed_tools, r.trace_context "
             "FROM runs r JOIN conversations c ON c.id = r.conversation_id "
             "JOIN tenants t ON t.id = c.tenant_id WHERE r.id = $1",
             claim.run_id,
@@ -518,6 +606,7 @@ class AgentLoop:
                 refund_approval_limit=row["refund_approval_limit"],
                 allowed_tools=frozenset(row["allowed_tools"]),
             ),
+            trace_context=row["trace_context"],
         )
 
 
@@ -537,12 +626,13 @@ async def _reserve(conn, claim, seq, step_input, arguments) -> None:
     )
 
 
-async def _wait_for_approval(conn, claim) -> None:
-    """Release the run so no worker holds it while a human decides."""
-    await conn.execute(
+async def _wait_for_approval(conn, claim) -> float:
+    """Release the run so no worker holds it while a human decides.
+    Returns seconds since the run was created."""
+    return await conn.fetchval(
         "UPDATE runs SET status = 'waiting_approval', "
         "lease_owner = NULL, lease_expires_at = NULL, updated_at = now() "
-        "WHERE id = $1",
+        "WHERE id = $1 RETURNING extract(epoch FROM now() - created_at)",
         claim.run_id,
     )
 
@@ -582,13 +672,42 @@ async def _save_reply(conn, claim, run, text, step_seq) -> int:
     )
 
 
-async def _end_run(conn, claim, status: str) -> None:
-    await conn.execute(
+async def _end_run(conn, claim, status: str) -> float:
+    """End the run; returns seconds since it was created."""
+    return await conn.fetchval(
         "UPDATE runs SET status = $2, lease_owner = NULL, "
-        "lease_expires_at = NULL, updated_at = now() WHERE id = $1",
+        "lease_expires_at = NULL, updated_at = now() WHERE id = $1 "
+        "RETURNING extract(epoch FROM now() - created_at)",
         claim.run_id,
         status,
     )
+
+
+def _finished(status: str, seconds) -> None:
+    metrics.RUNS_FINISHED.labels(status).inc()
+    metrics.RUN_DURATION.labels(status).observe(float(seconds))
+
+
+def _paid(span, outcome: str, started: float) -> None:
+    span.set_attribute("payment.outcome", outcome)
+    metrics.PAYMENT_DURATION.labels(outcome).observe(
+        time.perf_counter() - started
+    )
+
+
+def _evaluate(tool, raw_arguments, tenant, facts):
+    """The policy check (D12), visible as its own span."""
+    with tracer.start_as_current_span("policy.evaluate") as span:
+        decision = evaluate(tool, raw_arguments, tenant, facts)
+        span.set_attribute("policy.tool", tool)
+        if isinstance(decision, Rejected):
+            span.set_attribute("policy.decision", "rejected")
+            span.set_attribute("policy.reason", decision.reason.value)
+        elif isinstance(decision, NeedsApproval):
+            span.set_attribute("policy.decision", "needs_approval")
+        else:
+            span.set_attribute("policy.decision", "allowed")
+        return decision
 
 
 def _seen_up_to(steps: list[Step]) -> int:

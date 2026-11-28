@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 
 import asyncpg
 
+from app import metrics
 from app.config import Settings
 from app.worker.lease import Claim, LeaseLostError, claim_runs, heartbeat
 
@@ -60,6 +61,9 @@ class Worker:
         for claim in claims:
             task = asyncio.create_task(self._drive(claim))
             self._running[claim.run_id] = (claim, task)
+            resumed = "true" if claim.epoch > 1 else "false"
+            metrics.RUNS_CLAIMED.labels(resumed).inc()
+        metrics.ACTIVE_RUNS.set(len(self._running))
         return claims
 
     async def heartbeat_once(self) -> set[uuid.UUID]:
@@ -74,6 +78,7 @@ class Worker:
             lease_seconds=self.settings.lease_seconds,
         )
         lost = {claim.run_id for claim in claims} - held
+        metrics.LEASES_LOST.inc(len(lost))
         for run_id in lost:
             log.warning("lost lease on run %s, cancelling", run_id)
             _, task = self._running[run_id]
@@ -119,3 +124,4 @@ class Worker:
             log.exception("driver failed on run %s", claim.run_id)
         finally:
             self._running.pop(claim.run_id, None)
+            metrics.ACTIVE_RUNS.set(len(self._running))

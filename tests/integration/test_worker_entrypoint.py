@@ -68,3 +68,34 @@ async def test_serve_builds_its_own_http_clients_from_settings(
     stop.set()  # start and stop at once: proves the wiring, not the work
 
     await serve(settings, stop)
+
+
+async def test_serve_exposes_worker_metrics_when_a_port_is_set(
+    test_database_url,
+):
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    settings = dataclasses.replace(
+        Settings.from_env(os.environ),
+        database_url=test_database_url,
+        metrics_port=port,
+    )
+    stop = asyncio.Event()
+    worker = asyncio.create_task(serve(settings, stop))
+    async with asyncio.timeout(5):
+        while True:
+            try:
+                async with httpx.AsyncClient() as client:
+                    response = await client.get(
+                        f"http://127.0.0.1:{port}/metrics"
+                    )
+                break
+            except httpx.ConnectError:
+                await asyncio.sleep(0.05)
+    stop.set()
+    await worker
+
+    assert "runs_claimed_total" in response.text

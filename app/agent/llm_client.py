@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from app.telemetry import current_carrier
+
 
 @dataclass(frozen=True)
 class ToolCallOut:
@@ -84,7 +86,10 @@ class LLMClient:
         body = {"messages": messages, "tools": tools, "stream": True}
         try:
             async with self.http.stream(
-                "POST", "/v1/chat/completions", json=body
+                "POST",
+                "/v1/chat/completions",
+                json=body,
+                headers=current_carrier(),  # traceparent (D25)
             ) as response:
                 _raise_for_status(response)
                 return await _read_stream(response, on_token)

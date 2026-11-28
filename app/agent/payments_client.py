@@ -10,6 +10,8 @@ import random
 
 import httpx
 
+from app.telemetry import current_carrier
+
 
 class PaymentUnavailableError(Exception):
     """Transient: retry later with the same key."""
@@ -43,7 +45,10 @@ class PaymentsClient:
                 response = await self.http.post(
                     "/refunds",
                     json={"order_id": order_id, "amount": amount},
-                    headers={"Idempotency-Key": idempotency_key},
+                    headers={
+                        "Idempotency-Key": idempotency_key,
+                        **current_carrier(),  # traceparent (D25)
+                    },
                 )
             except httpx.TransportError as exc:
                 reason = f"transport error: {exc!r}"

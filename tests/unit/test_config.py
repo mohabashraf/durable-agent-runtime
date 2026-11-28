@@ -21,6 +21,7 @@ def test_defaults_match_the_architecture():
     assert settings.stream_block_ms == 5000
     assert settings.otel_endpoint == ""
     assert settings.seed_demo_data is False
+    assert settings.metrics_port == 0  # off unless configured
 
 
 def test_environment_overrides_defaults():
@@ -39,6 +40,7 @@ def test_environment_overrides_defaults():
             "STREAM_BLOCK_MS": "250",
             "OTEL_EXPORTER_OTLP_ENDPOINT": "http://tempo:4318",
             "SEED_DEMO_DATA": "1",
+            "METRICS_PORT": "9100",
         }
     )
 
@@ -55,6 +57,7 @@ def test_environment_overrides_defaults():
     assert settings.stream_block_ms == 250
     assert settings.otel_endpoint == "http://tempo:4318"
     assert settings.seed_demo_data is True
+    assert settings.metrics_port == 9100
 
 
 def test_non_integer_value_names_the_variable():

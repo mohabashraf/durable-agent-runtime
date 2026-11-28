@@ -11,12 +11,14 @@ import signal
 
 import httpx
 import redis.asyncio as redis
+from prometheus_client import start_http_server
 
 from app import db
 from app.agent.llm_client import LLMClient
 from app.agent.payments_client import PaymentsClient
 from app.config import Settings
 from app.streaming import ReplyStream
+from app.telemetry import setup_tracing
 from app.worker.loop import AgentLoop
 from app.worker.main import Worker
 
@@ -33,6 +35,9 @@ async def serve(
     payments_http = payments_http or httpx.AsyncClient(
         base_url=settings.payments_url, timeout=10.0
     )
+    setup_tracing("worker", settings.otel_endpoint)
+    if settings.metrics_port:
+        start_http_server(settings.metrics_port)  # scraped by Prometheus
     pool = await db.create_pool(settings.database_url)
     redis_client = redis.from_url(settings.redis_url)
     try:

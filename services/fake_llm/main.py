@@ -6,19 +6,22 @@ seeded RNG, and can be told to misbehave like a real provider.
 
 import asyncio
 import json
+import os
 import random
 import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Literal
 
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.telemetry import context_from, setup_tracing, tracer
 from services.fake_llm.config import LLMConfig
 from services.fake_llm.faults import LLMFault, choose_fault, corrupt_json
 from services.fake_llm.rules import Text, ToolCall, decide, tokenize
+from services.observability import FAKE_REQUESTS, FAULTS, metrics_response
 
 MODEL = "fake-llm"
 
@@ -42,17 +45,36 @@ class ChatRequest(BaseModel):
 def create_app(config: LLMConfig | None = None, sleep=asyncio.sleep):
     config = config or LLMConfig.from_env()
     rng = random.Random(config.seed)
+    setup_tracing(
+        "fake-llm", os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+    )
     app = FastAPI(title="fake-llm")
 
     @app.post("/v1/chat/completions")
     async def chat_completions(
         request: ChatRequest,
+        raw: Request,
         x_fault: Annotated[str | None, Header()] = None,
     ):
+        # The provider's side of the call, joined to the caller's trace.
+        with tracer.start_as_current_span(
+            "fake-llm chat.completions",
+            context=context_from(dict(raw.headers)),
+        ) as span:
+            response, outcome = await _answer(request, x_fault)
+            span.set_attribute("fake.outcome", outcome)
+        FAKE_REQUESTS.labels("fake-llm", outcome).inc()
+        return response
+
+    async def _answer(request: ChatRequest, x_fault: str | None):
         try:
             fault = choose_fault(x_fault, config, rng)
         except ValueError as exc:
-            return _error(400, str(exc), "invalid_request_error")
+            return _error(
+                400, str(exc), "invalid_request_error"
+            ), "bad_request"
+        if fault is not None:
+            FAULTS.labels("fake-llm", fault.value).inc()
 
         if fault is LLMFault.RATE_LIMIT:
             return _error(
@@ -60,10 +82,10 @@ def create_app(config: LLMConfig | None = None, sleep=asyncio.sleep):
                 "Rate limit reached",
                 "rate_limit_error",
                 headers={"Retry-After": str(config.retry_after_seconds)},
-            )
+            ), "rate_limit"
         if fault is LLMFault.TIMEOUT:
             await sleep(config.timeout_seconds)
-            return _error(504, "Upstream timed out", "timeout")
+            return _error(504, "Upstream timed out", "timeout"), "timeout"
         if fault is LLMFault.SLOW:
             await sleep(config.slow_seconds)
 
@@ -85,16 +107,21 @@ def create_app(config: LLMConfig | None = None, sleep=asyncio.sleep):
             }
 
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+        outcome = "tool_call" if tool_call else "text"
         if request.stream:
             return StreamingResponse(
                 _stream(completion_id, decision, tool_call, config, sleep),
                 media_type="text/event-stream",
-            )
-        return _completion(completion_id, decision, tool_call)
+            ), outcome
+        return _completion(completion_id, decision, tool_call), outcome
 
     @app.get("/healthz")
     async def healthz() -> dict:
         return {"status": "ok"}
+
+    @app.get("/metrics")
+    async def prometheus_metrics():
+        return metrics_response()
 
     return app
 
