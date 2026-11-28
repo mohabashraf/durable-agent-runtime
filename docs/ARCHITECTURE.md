@@ -433,7 +433,20 @@ flowchart TB
     pol -- "all pass, amount > limit" --> appr["Wait for human approval"]
 ```
 
-A failed check becomes a tool error that the LLM sees on its next turn; nothing is executed. Whether a legitimate customer *deserves* a refund under the limit is business policy and out of scope.
+A failed check becomes a tool error that the LLM sees on its next turn; nothing is executed.
+
+**Implementation** (`app/agent/policy.py`, pure, no I/O): `evaluate(tool, raw_arguments, tenant, looked_up)` returns `Allowed`, `NeedsApproval` or `Rejected(reason, detail)`. Checks run in this order:
+
+1. Known tool.
+2. In the tenant's allowlist.
+3. Arguments are valid JSON.
+4. Arguments are an object matching the tool's schema exactly. Money must be `type(x) is int` and positive, so `80.5`, `"80"` and `True` are rejected.
+5. For refunds: grounded in a lookup from this run.
+6. Same tenant.
+7. Within the remaining amount.
+8. Above the limit means a human approves.
+
+`Rejected.counts_as_llm_failure` is true only for steps 1–4 (malformed output). The caller supplies `looked_up` facts (with `refunded` = issued + reserved) read under the order lock (D19). Seven deliberate bugs, one per rule, were each caught by the tests. Whether a legitimate customer *deserves* a refund under the limit is business policy and out of scope.
 
 ## 7. Fake services
 
