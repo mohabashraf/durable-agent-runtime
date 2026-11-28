@@ -273,6 +273,43 @@ The API's message insert and the worker's `persist_reply_and_complete` both lock
 
 ## 5. Streaming (D4, D13)
 
+Two kinds of id are involved. The **stream name** `run:{run_id}` says *which answer*. The **entry id** Redis assigns to each token (`1700-0`, `1700-1`, …) says *where in the answer*. Entry ids double as SSE event ids, so a reconnecting client resumes exactly where it stopped.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant A as api
+    participant PG as Postgres
+    participant R as Redis
+    participant W as worker
+    participant L as fake-llm
+
+    B->>A: GET /conversations/42/stream
+    A->>PG: active run for conversation 42?
+    PG-->>A: run abc123
+    A->>R: XREAD BLOCK run:abc123 from 0
+    W->>L: chat completion (stream)
+    L-->>W: "Your"
+    W->>R: XADD run:abc123 token "Your"
+    R-->>A: 1700-0 "Your"
+    A-->>B: id 1700-0, token "Your"
+    L-->>W: " refund"
+    W->>R: XADD run:abc123 token " refund"
+    R-->>A: 1700-1 " refund"
+    A-->>B: id 1700-1, token " refund"
+    Note over B,A: Wi-Fi drops
+    L-->>W: " is done"
+    W->>R: XADD run:abc123 token " is done"
+    B->>A: reconnect, Last-Event-ID 1700-1
+    A->>R: XREAD run:abc123 after 1700-1
+    R-->>A: 1700-2 " is done"
+    A-->>B: id 1700-2, token " is done"
+    W->>PG: TX save full reply, run completed
+    W->>R: XADD done (message id), EXPIRE 300 s
+    R-->>A: 1700-3 done
+    A-->>B: event done
+```
+
 - **Stream key** `run:{run_id}`. Entries are `{type, attempt, data}` with `type ∈ token | reset | done`.
 - The worker `XADD`s each token as the LLM streams it. A worker resuming a run whose stream has tokens from an earlier attempt first writes `reset`.
 - On completion the worker writes `done` with the persisted message id, then `EXPIRE run:{id} 300`.
