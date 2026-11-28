@@ -1,6 +1,7 @@
 """Building the LLM prompt from stored messages and the journal (D10)."""
 
 import json
+import uuid
 
 import pytest
 
@@ -107,16 +108,56 @@ def test_superseded_and_unfinished_steps_are_left_out():
     ]
 
 
-def test_text_steps_and_approval_steps_add_nothing_extra():
+def test_approval_steps_add_nothing_to_the_prompt():
     history = [msg(1, "hi")]
     steps = [
-        llm_step(1, 1, {"text": "Hello!"}),
-        Step(2, "approval", "completed", {}, {"decision": "approved"}, None),
+        Step(1, "approval", "completed", {}, {"decision": "approved"}, None)
     ]
 
     prompt, _ = build_messages(history, steps)
 
     assert len(prompt) == 2
+
+
+RUN = uuid.uuid4()
+
+
+def test_a_reply_sits_where_it_was_generated_not_where_it_was_saved():
+    # A11: the reply was generated after message 1 but saved (seq 3)
+    # after the customer's next message (seq 2). The prompt must show
+    # the reply before message 2, so the model answers message 2.
+    history = [
+        msg(1, "hi"),
+        msg(2, "and refund order #1001"),
+        {**msg(3, "Hello!", role="assistant"), "run_id": RUN, "step_seq": 1},
+    ]
+    steps = [llm_step(1, 1, {"text": "Hello!"})]
+
+    prompt, newest = build_messages(history, steps, run_id=RUN)
+
+    assert prompt[1:] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Hello!"},
+        {"role": "user", "content": "and refund order #1001"},
+    ]
+    assert newest == 3
+
+
+def test_replies_from_earlier_runs_stay_in_message_order():
+    earlier = uuid.uuid4()
+    history = [
+        msg(1, "hi"),
+        {
+            **msg(2, "Hello!", role="assistant"),
+            "run_id": earlier,
+            "step_seq": 1,
+        },
+        msg(3, "bye"),
+    ]
+
+    prompt, _ = build_messages(history, [], run_id=RUN)
+
+    assert [m["content"] for m in prompt[1:]] == ["hi", "Hello!", "bye"]
 
 
 def test_empty_history_includes_nothing_but_the_system_prompt():

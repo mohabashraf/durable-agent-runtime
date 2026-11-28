@@ -7,6 +7,7 @@ before the tool calls they preceded, and later ones come after.
 """
 
 import json
+import uuid
 
 from app.worker.journal import Step
 
@@ -60,15 +61,39 @@ def tool_specs(allowed: frozenset[str]) -> list[dict]:
 
 
 def build_messages(
-    history: list[dict], steps: list[Step]
+    history: list[dict],
+    steps: list[Step],
+    run_id: uuid.UUID | None = None,
 ) -> tuple[list[dict], int]:
-    """Return the prompt and the newest message seq it includes."""
+    """Return the prompt and the newest message seq it includes.
+
+    This run's own replies are placed at the LLM step that generated
+    them, not at the seq they were saved with: a customer message that
+    arrived while the reply was being written must come after it.
+    """
     prompt = [{"role": "system", "content": SYSTEM_PROMPT}]
     included = 0
+    placed_by_step = {
+        step.seq
+        for step in steps
+        if step.kind == "llm"
+        and step.status == "completed"
+        and "text" in step.output
+    }
 
     def add_messages_up_to(limit: float) -> None:
         nonlocal included
         for message in history:
+            placed_elsewhere = (
+                run_id is not None
+                and message.get("run_id") == run_id
+                and message.get("step_seq") in placed_by_step
+            )
+            if placed_elsewhere:
+                # Already in the prompt at its LLM step; just count it.
+                if message["seq"] <= limit:
+                    included = max(included, message["seq"])
+                continue
             if included < message["seq"] <= limit:
                 prompt.append(
                     {
@@ -86,6 +111,10 @@ def build_messages(
             call = step.output.get("tool_call")
             if call:
                 prompt.append(_assistant_tool_call(call))
+            else:
+                prompt.append(
+                    {"role": "assistant", "content": step.output["text"]}
+                )
         elif step.kind == "tool":
             prompt.append(
                 {

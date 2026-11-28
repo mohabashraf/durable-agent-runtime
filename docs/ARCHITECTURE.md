@@ -381,8 +381,17 @@ sequenceDiagram
 ### Approval resume
 `park_for_approval` writes, in one fenced transaction: the approval row (`pending`), an `approval` step (`started`), the run as `waiting_approval`, and a cleared lease. `POST /approvals/{id}` moves the approval to `approved` or `rejected` and the run to `queued`, also in one transaction. The resuming worker completes the approval step with the decision. If approved, it executes the refund (after checkpoint 2). If rejected, it records a tool error ("rejected by a human") for the LLM.
 
-### Race: a message arrives while the run is completing
-The API's message insert and the worker's `persist_reply_and_complete` both lock the **conversation row**. Either the worker sees the new message and loops (checkpoint 3), or the run completes first and the API, finding no active run, creates a new one. There is no gap in which a message is left unanswered.
+### New customer messages while the run works (A11, D2, D20)
+
+| Checkpoint | Where | If a customer message is newer than what the LLM saw |
+| --- | --- | --- |
+| 1 | Every LLM call rebuilds the prompt from the database | Included automatically |
+| 2 | In the transaction that would record a refund or booking intent | The decision is marked `superseded` and the LLM is asked again; nothing happens |
+| 3 | When saving the final reply, under the conversation lock | The reply is saved, the run stays open, and the next turn answers the new message |
+
+- **The race at checkpoint 3:** the API's message insert and the worker's reply-saving both lock the conversation row. Either the message commits first and the worker sees it, or the run completes first and the API (seeing no active run) creates a new one. Without the lock, the worker could complete without seeing a message that the API had attached to the still-active run, and that message would never be answered. T57 forces exactly this interleaving.
+- **Failure path:** a run that fails (step cap, malformed-call limit, LLM down) queues a new run for any customer message it never saw.
+- Superseded steps stay in the journal for audit, are left out of the prompt, and still count toward the step budget, so a customer who keeps changing their mind can't loop the run forever.
 
 ## 5. Streaming (D4, D13)
 

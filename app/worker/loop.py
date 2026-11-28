@@ -91,24 +91,27 @@ class AgentLoop:
                     await self._resume_tool(claim, run, last)
                 continue
 
+            seen = _seen_up_to(steps)
             if last and last.kind == "llm" and "text" in last.output:
-                await self._finish(
-                    claim, run, "completed", last.output["text"], last.seq
-                )
-                return
+                if not await self._reply_saved(claim, last.seq):
+                    if await self._reply(claim, run, last):
+                        return
+                    continue
+                # Reply saved, but messages arrived meanwhile (checkpoint
+                # 3): take another turn for them.
 
             if check_step_budget(len(steps), self.settings.max_steps):
-                await self._fail(claim, run)
+                await self._fail(claim, run, seen)
                 return
 
-            if last and last.kind == "llm":
+            if last and last.kind == "llm" and "tool_call" in last.output:
                 if not await self._act(claim, run, steps, last):
                     return
                 continue
 
             failures = _consecutive_llm_failures(live)
             if failures >= self.settings.llm_max_attempts:
-                await self._fail(claim, run)
+                await self._fail(claim, run, seen)
                 return
             if not await self._decide(claim, run, steps):
                 return
@@ -124,11 +127,13 @@ class AgentLoop:
     ) -> bool:
         """One LLM call, recorded. Returns False if the run ended."""
         history = await self.pool.fetch(
-            "SELECT seq, role, content FROM messages "
+            "SELECT seq, role, content, run_id, step_seq FROM messages "
             "WHERE conversation_id = $1 ORDER BY seq",
             run.conversation_id,
         )
-        prompt, newest = build_messages([dict(m) for m in history], steps)
+        prompt, newest = build_messages(
+            [dict(m) for m in history], steps, run_id=claim.run_id
+        )
         seq = resume.seq if resume else journal.next_seq(steps)
         if resume is None:
             async with fenced(self.pool, claim) as conn:
@@ -140,7 +145,7 @@ class AgentLoop:
                 prompt, tool_specs(run.tenant.allowed_tools)
             )
         except LLMUnavailableError:
-            await self._fail(claim, run)
+            await self._fail(claim, run, newest)
             return False
         if reply.tool_call:
             call = reply.tool_call
@@ -173,10 +178,17 @@ class AgentLoop:
             "arguments": call["arguments"],
         }
         if call["name"] == "issue_refund":
-            return await self._refund(claim, run, steps, seq, step_input)
+            return await self._refund(
+                claim, run, steps, decided, seq, step_input
+            )
 
         decision = evaluate(call["name"], call["arguments"], run.tenant, {})
         async with fenced(self.pool, claim) as conn:
+            side_effect = call["name"] == "book_appointment"
+            if side_effect and await self._superseded(
+                conn, claim, run, decided
+            ):
+                return True
             if isinstance(decision, Rejected):
                 output = decision.as_tool_result()
             else:
@@ -221,11 +233,14 @@ class AgentLoop:
         claim: Claim,
         run: RunContext,
         steps: list[Step],
+        decided: Step,
         seq: int,
         step_input: dict,
     ) -> bool:
         """Policy check and reservation under the order lock, then pay."""
         async with fenced(self.pool, claim) as conn:
+            if await self._superseded(conn, claim, run, decided):
+                return True
             facts = await tools.order_facts(conn, _looked_up_order_ids(steps))
             decision = evaluate(
                 "issue_refund", step_input["arguments"], run.tenant, facts
@@ -318,48 +333,68 @@ class AgentLoop:
 
     # --- endings -----------------------------------------------------------
 
-    async def _finish(
-        self,
-        claim: Claim,
-        run: RunContext,
-        status: str,
-        text: str,
-        step_seq: int | None,
-    ) -> None:
-        """Persist the reply and end the run in one transaction.
+    async def _reply(self, claim: Claim, run: RunContext, step: Step) -> bool:
+        """Save the reply; complete the run unless messages arrived.
 
-        The conversation lock makes this take turns with incoming
-        customer messages (D20).
+        Checkpoint 3 (A11). The conversation lock makes this take turns
+        with the API inserting a message (D20): either the message is
+        committed first and seen here, or the run completes first and
+        the API starts a new run for it. Returns True if completed.
         """
         async with fenced(self.pool, claim) as conn:
-            await conn.execute(
-                "SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE",
-                run.conversation_id,
-            )
-            seq = await conn.fetchval(
-                "UPDATE conversations SET last_seq = last_seq + 1 "
-                "WHERE id = $1 RETURNING last_seq",
-                run.conversation_id,
-            )
-            await conn.execute(
-                "INSERT INTO messages "
-                "(conversation_id, seq, role, content, run_id, step_seq) "
-                "VALUES ($1, $2, 'assistant', $3, $4, $5)",
-                run.conversation_id,
-                seq,
-                text,
-                claim.run_id,
-                step_seq,
-            )
-            await conn.execute(
-                "UPDATE runs SET status = $2, lease_owner = NULL, "
-                "lease_expires_at = NULL, updated_at = now() WHERE id = $1",
-                claim.run_id,
-                status,
-            )
+            await _lock_conversation(conn, run)
+            unseen = await _has_unseen(conn, run, step.seen_up_to)
+            await _save_reply(conn, claim, run, step.output["text"], step.seq)
+            if not unseen:
+                await _end_run(conn, claim, "completed")
+            return not unseen
 
-    async def _fail(self, claim: Claim, run: RunContext) -> None:
-        await self._finish(claim, run, "failed", FAILURE_REPLY, None)
+    async def _fail(self, claim: Claim, run: RunContext, seen: int) -> None:
+        """End the run with the canned reply (D6).
+
+        Messages the run never saw are not dropped: a new run is queued
+        for them in the same transaction.
+        """
+        async with fenced(self.pool, claim) as conn:
+            await _lock_conversation(conn, run)
+            await _save_reply(conn, claim, run, FAILURE_REPLY, None)
+            await _end_run(conn, claim, "failed")
+            if await _has_unseen(conn, run, seen):
+                await conn.execute(
+                    "INSERT INTO runs (id, conversation_id, status) "
+                    "VALUES ($1, $2, 'queued')",
+                    uuid.uuid4(),
+                    run.conversation_id,
+                )
+
+    async def _superseded(
+        self,
+        conn: asyncpg.Connection,
+        claim: Claim,
+        run: RunContext,
+        decided: Step,
+    ) -> bool:
+        """Checkpoint 2 (A11): drop a side effect the customer overtook.
+
+        Runs in the same transaction that would record the intent. A
+        message committed before this check drops the decision; one
+        committed after it arrives after the intent, so the action goes
+        ahead and the LLM sees the message on its next turn. Both are
+        correct, so no conversation lock is needed here (unlike
+        checkpoint 3, where a missed message would never be answered).
+        """
+        if not await _has_unseen(conn, run, decided.seen_up_to):
+            return False
+        await journal.supersede_step(conn, claim.run_id, decided.seq)
+        return True
+
+    async def _reply_saved(self, claim: Claim, step_seq: int) -> bool:
+        return await self.pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM messages "
+            "WHERE run_id = $1 AND step_seq = $2)",
+            claim.run_id,
+            step_seq,
+        )
 
     async def _load_run(self, claim: Claim) -> RunContext:
         row = await self.pool.fetchrow(
@@ -377,6 +412,57 @@ class AgentLoop:
                 allowed_tools=frozenset(row["allowed_tools"]),
             ),
         )
+
+
+async def _lock_conversation(conn: asyncpg.Connection, run) -> None:
+    await conn.execute(
+        "SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE",
+        run.conversation_id,
+    )
+
+
+async def _has_unseen(conn: asyncpg.Connection, run, seen_up_to) -> bool:
+    """Any customer message newer than what the LLM saw?"""
+    return await conn.fetchval(
+        "SELECT EXISTS (SELECT 1 FROM messages WHERE conversation_id = $1 "
+        "AND role = 'customer' AND seq > $2)",
+        run.conversation_id,
+        seen_up_to or 0,
+    )
+
+
+async def _save_reply(conn, claim, run, text, step_seq) -> None:
+    seq = await conn.fetchval(
+        "UPDATE conversations SET last_seq = last_seq + 1 "
+        "WHERE id = $1 RETURNING last_seq",
+        run.conversation_id,
+    )
+    await conn.execute(
+        "INSERT INTO messages "
+        "(conversation_id, seq, role, content, run_id, step_seq) "
+        "VALUES ($1, $2, 'assistant', $3, $4, $5)",
+        run.conversation_id,
+        seq,
+        text,
+        claim.run_id,
+        step_seq,
+    )
+
+
+async def _end_run(conn, claim, status: str) -> None:
+    await conn.execute(
+        "UPDATE runs SET status = $2, lease_owner = NULL, "
+        "lease_expires_at = NULL, updated_at = now() WHERE id = $1",
+        claim.run_id,
+        status,
+    )
+
+
+def _seen_up_to(steps: list[Step]) -> int:
+    """The newest message any LLM call of this run has seen."""
+    return max(
+        (s.seen_up_to or 0 for s in steps if s.kind == "llm"), default=0
+    )
 
 
 async def _set_refund(conn, run_id, seq, status, payment_ref) -> None:

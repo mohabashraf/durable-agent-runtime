@@ -4,241 +4,37 @@ FR2, FR3, FR9, D3, D6, D10, D16, D19, A8, A12.
 """
 
 import asyncio
-import dataclasses
 import json
 import random
-import uuid
 
 import httpx
 import pytest
 
-from app.agent.llm_client import LLMClient
 from app.agent.payments_client import (
     PaymentRejectedError,
     PaymentsClient,
 )
-from app.config import Settings
 from app.worker.lease import LeaseLostError, claim_runs
-from app.worker.loop import FAILURE_REPLY, AgentLoop
+from app.worker.loop import FAILURE_REPLY
 from services.fake_llm.config import LLMConfig
-from services.fake_llm.main import create_app as create_llm
 from services.fake_payments.config import PaymentsConfig
-from services.fake_payments.main import create_app as create_payments
+from tests.integration.agent_env import (
+    LOOKUP_1001,
+    EnvContext,
+    NoSleep,
+    SimulatedCrashError,
+    add_step,
+    claim,
+    expire,
+    replies,
+    run_status,
+    start_run,
+    steps,
+    tool_call,
+    tool_input,
+)
 
 pytestmark = pytest.mark.integration
-
-
-class NoSleep:
-    async def __call__(self, seconds):
-        pass
-
-
-class SimulatedCrashError(Exception):
-    """Stands in for os._exit in tests."""
-
-
-class CountingTransport(httpx.AsyncBaseTransport):
-    """Counts LLM calls; can start failing after ``fail_after`` calls."""
-
-    def __init__(self, inner, fail_after=None):
-        self.inner = inner
-        self.calls = 0
-        self.fail_after = fail_after
-
-    async def handle_async_request(self, request):
-        self.calls += 1
-        if self.fail_after is not None and self.calls > self.fail_after:
-            return httpx.Response(503)
-        return await self.inner.handle_async_request(request)
-
-
-@dataclasses.dataclass
-class Env:
-    pool: object
-    settings: Settings
-    llm_transport: CountingTransport
-    payments_http: httpx.AsyncClient
-    payments_db: str
-
-    def loop(self, crash=None, payments=None, **settings_overrides):
-        settings = dataclasses.replace(self.settings, **settings_overrides)
-        llm = LLMClient(
-            httpx.AsyncClient(
-                transport=self.llm_transport, base_url="http://llm"
-            ),
-            max_attempts=settings.llm_max_attempts,
-            sleep=NoSleep(),
-            rng=random.Random(1),
-        )
-        payments = payments or PaymentsClient(
-            self.payments_http, sleep=NoSleep(), rng=random.Random(1)
-        )
-        return AgentLoop(
-            self.pool, settings, llm, payments, crash_after_tool_call=crash
-        )
-
-    async def ledger(self):
-        return (await self.payments_http.get("/ledger")).json()["refunds"]
-
-
-async def make_env(pool, tmp_path, llm_config=None, payments_config=None):
-    llm_app = create_llm(
-        llm_config or LLMConfig(seed=1, token_delay_ms=0, extra_lookup_rate=0)
-    )
-    payments_db = str(tmp_path / "payments.db")
-    payments_app = create_payments(
-        payments_config or PaymentsConfig(db_path=payments_db, seed=1),
-        sleep=NoSleep(),
-    )
-    return llm_app, payments_app, payments_db
-
-
-@pytest.fixture
-async def seeded(pool):
-    await pool.execute(
-        "INSERT INTO tenants (id, refund_approval_limit, allowed_tools) "
-        "VALUES ('shop-a', 10000, "
-        "        ARRAY['lookup_order', 'issue_refund', 'book_appointment']),"
-        "       ('shop-b', 10000, ARRAY['lookup_order', 'issue_refund'])"
-    )
-    await pool.execute(
-        "INSERT INTO orders (id, tenant_id, customer, total) VALUES "
-        "('1001', 'shop-a', 'Ana', 8000), "
-        "('2002', 'shop-a', 'Ben', 50000), "
-        "('3003', 'shop-b', 'Cy', 4000)"
-    )
-    return pool
-
-
-@pytest.fixture
-async def env(seeded, tmp_path):
-    async with EnvContext(seeded, tmp_path) as environment:
-        yield environment
-
-
-class EnvContext:
-    def __init__(self, pool, tmp_path, llm_config=None, payments_config=None):
-        self.args = (pool, tmp_path, llm_config, payments_config)
-
-    async def __aenter__(self):
-        pool, tmp_path, llm_config, payments_config = self.args
-        llm_app, payments_app, payments_db = await make_env(
-            pool, tmp_path, llm_config, payments_config
-        )
-        self.lifespan = payments_app.router.lifespan_context(payments_app)
-        await self.lifespan.__aenter__()
-        payments_http = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=payments_app),
-            base_url="http://payments",
-        )
-        return Env(
-            pool=pool,
-            settings=Settings(),
-            llm_transport=CountingTransport(httpx.ASGITransport(app=llm_app)),
-            payments_http=payments_http,
-            payments_db=payments_db,
-        )
-
-    async def __aexit__(self, *exc):
-        await self.lifespan.__aexit__(*exc)
-
-
-async def start_run(pool, text, tenant="shop-a"):
-    conversation_id, run_id = uuid.uuid4(), uuid.uuid4()
-    await pool.execute(
-        "INSERT INTO conversations (id, tenant_id, last_seq) "
-        "VALUES ($1, $2, 1)",
-        conversation_id,
-        tenant,
-    )
-    await pool.execute(
-        "INSERT INTO messages (conversation_id, seq, role, content) "
-        "VALUES ($1, 1, 'customer', $2)",
-        conversation_id,
-        text,
-    )
-    await pool.execute(
-        "INSERT INTO runs (id, conversation_id, status) "
-        "VALUES ($1, $2, 'queued')",
-        run_id,
-        conversation_id,
-    )
-    return run_id, conversation_id
-
-
-async def claim(pool, run_id, worker="w1"):
-    claims = await claim_runs(pool, worker, limit=50, lease_seconds=15)
-    return next(c for c in claims if c.run_id == run_id)
-
-
-async def expire(pool, run_id):
-    await pool.execute(
-        "UPDATE runs SET lease_expires_at = now() - interval '1 second' "
-        "WHERE id = $1",
-        run_id,
-    )
-
-
-async def run_status(pool, run_id):
-    return await pool.fetchval("SELECT status FROM runs WHERE id = $1", run_id)
-
-
-async def replies(pool, conversation_id):
-    rows = await pool.fetch(
-        "SELECT content FROM messages "
-        "WHERE conversation_id = $1 AND role = 'assistant' ORDER BY seq",
-        conversation_id,
-    )
-    return [r["content"] for r in rows]
-
-
-async def steps(pool, run_id):
-    return await pool.fetch(
-        "SELECT seq, kind, status, input, output FROM run_steps "
-        "WHERE run_id = $1 ORDER BY seq",
-        run_id,
-    )
-
-
-async def add_step(pool, run_id, seq, kind, status, input, output, seen=1):
-    await pool.execute(
-        "INSERT INTO run_steps "
-        "(run_id, seq, kind, status, input, output, seen_up_to) "
-        "VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        run_id,
-        seq,
-        kind,
-        status,
-        input,
-        output,
-        seen,
-    )
-
-
-def tool_call(call_id, name, **args):
-    return {
-        "tool_call": {
-            "id": call_id,
-            "name": name,
-            "arguments": json.dumps(args),
-        }
-    }
-
-
-def tool_input(call_id, name, **args):
-    return {
-        "tool_call_id": call_id,
-        "name": name,
-        "arguments": json.dumps(args),
-    }
-
-
-LOOKUP_1001 = {
-    "order_id": "1001",
-    "customer": "Ana",
-    "total": 8000,
-    "tenant_id": "shop-a",
-}
 
 
 # --- happy paths ----------------------------------------------------------
@@ -451,27 +247,25 @@ async def test_t16_crash_after_payment_commits_still_pays_once(env):
     assert len(await replies(env.pool, conversation_id)) == 1
 
 
-async def test_t15_started_refund_is_retried_with_the_same_key(
-    seeded, tmp_path
-):
+async def test_t15_started_refund_is_retried_with_the_same_key(shop, tmp_path):
     payments_db = str(tmp_path / "payments.db")
     down = PaymentsConfig(
         db_path=payments_db, seed=1, fail_before_commit_rate=1.0
     )
-    run_id, _ = await start_run(seeded, "Refund order #1001")
+    run_id, _ = await start_run(shop, "Refund order #1001")
 
-    async with EnvContext(seeded, tmp_path, payments_config=down) as env:
+    async with EnvContext(shop, tmp_path, payments_config=down) as env:
         with pytest.raises(Exception, match="unavailable"):
-            await env.loop().drive(await claim(seeded, run_id))
+            await env.loop().drive(await claim(shop, run_id))
         assert await env.ledger() == []
 
-    await expire(seeded, run_id)
-    async with EnvContext(seeded, tmp_path) as env:
-        await env.loop().drive(await claim(seeded, run_id, worker="w2"))
+    await expire(shop, run_id)
+    async with EnvContext(shop, tmp_path) as env:
+        await env.loop().drive(await claim(shop, run_id, worker="w2"))
         ledger = await env.ledger()
 
     assert [r["idempotency_key"] for r in ledger] == [f"{run_id}:4"]
-    assert await run_status(seeded, run_id) == "completed"
+    assert await run_status(shop, run_id) == "completed"
 
 
 async def test_started_llm_call_is_asked_again_in_the_same_step(env):
@@ -715,31 +509,31 @@ async def test_t44_three_malformed_tool_calls_fail_the_run(env):
         return httpx.Response(200, content=body.encode())
 
     env.llm_transport.inner = httpx.MockTransport(always_broken)
-    seeded = env.pool
-    run_id, conversation_id = await start_run(seeded, "Refund order #1001")
+    shop = env.pool
+    run_id, conversation_id = await start_run(shop, "Refund order #1001")
 
-    await env.loop().drive(await claim(seeded, run_id))
+    await env.loop().drive(await claim(shop, run_id))
 
-    journal = await steps(seeded, run_id)
+    journal = await steps(shop, run_id)
     rejected = [s for s in journal if s["kind"] == "tool"]
     assert [s["output"]["reason"] for s in rejected] == ["invalid_json"] * 3
-    assert await run_status(seeded, run_id) == "failed"
-    assert await replies(seeded, conversation_id) == [FAILURE_REPLY]
+    assert await run_status(shop, run_id) == "failed"
+    assert await replies(shop, conversation_id) == [FAILURE_REPLY]
 
 
 async def test_t50_llm_unavailable_fails_the_run_with_the_canned_reply(
-    seeded, tmp_path
+    shop, tmp_path
 ):
     limited = LLMConfig(seed=1, token_delay_ms=0, rate_limit_rate=1.0)
-    async with EnvContext(seeded, tmp_path, llm_config=limited) as env:
-        run_id, conversation_id = await start_run(seeded, "hello")
+    async with EnvContext(shop, tmp_path, llm_config=limited) as env:
+        run_id, conversation_id = await start_run(shop, "hello")
 
-        await env.loop().drive(await claim(seeded, run_id))
+        await env.loop().drive(await claim(shop, run_id))
 
         assert env.llm_transport.calls == 3
 
-    assert await run_status(seeded, run_id) == "failed"
-    assert await replies(seeded, conversation_id) == [FAILURE_REPLY]
+    assert await run_status(shop, run_id) == "failed"
+    assert await replies(shop, conversation_id) == [FAILURE_REPLY]
 
 
 async def test_t52_failure_after_a_refund_keeps_the_refund_and_stays_neutral(

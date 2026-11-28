@@ -13,7 +13,7 @@ from services.fake_llm.config import LLMConfig
 from services.fake_llm.main import create_app as create_llm
 from services.fake_payments.config import PaymentsConfig
 from services.fake_payments.main import create_app as create_payments
-from tests.integration.test_agent_loop import replies, start_run
+from tests.integration.agent_env import replies, start_run
 
 pytestmark = pytest.mark.integration
 

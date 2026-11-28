@@ -41,6 +41,11 @@ Every decision that shapes the build, with its status, reason, and the alternati
   1. Before each LLM call, it loads all messages.
   2. Before a side-effecting tool, if any message is newer than the LLM decision, it marks the step `superseded` and asks the LLM again.
   3. Before completing, if any message is unseen, it runs another LLM turn.
+- **Refinements while building (2026-11-29):**
+  - **Checkpoint 3 saves the reply, then takes another turn.** The reply was correct for what the agent had seen, and the customer may already have watched it stream, so it is kept. The run stays open and answers the new message next. In the prompt, a saved reply sits where it was *generated*, before the message that arrived meanwhile, so the model answers that message.
+  - **Only checkpoint 3 needs the conversation lock.** At checkpoint 2, a message landing just after the check simply counts as arriving after the intent was committed, which is a correct outcome. At checkpoint 3, a missed message would never be answered (T57).
+  - **A failing run queues a new run for messages it never saw**, in the same transaction, so the failure path can't drop a message either.
+  - Unseen means customer messages only. The run's own saved replies never count.
 - **Why:** This needs the least code of the safe options, because the prompt is rebuilt from the DB anyway. It is also the only option where "never mind" stops a refund.
 - **Rejected:**
   - Queue a new run: the refund still happens and the customer gets two replies.

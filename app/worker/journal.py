@@ -76,3 +76,15 @@ async def complete_step(
         output,
         seen_up_to,
     )
+
+
+async def supersede_step(
+    conn: asyncpg.Connection, run_id: uuid.UUID, seq: int
+) -> None:
+    """Drop a decision made before a newer customer message (A11)."""
+    await conn.execute(
+        "UPDATE run_steps SET status = 'superseded' "
+        "WHERE run_id = $1 AND seq = $2",
+        run_id,
+        seq,
+    )

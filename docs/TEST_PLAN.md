@@ -88,12 +88,14 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T66 `integration` A started LLM call is asked again in the same step; if the LLM is still down, the run fails with the canned reply
 - [x] T67 `integration` A policy refusal (e.g. order not looked up) goes back to the LLM as a tool error and the run still completes
 - [x] T68 `integration` A resumed booking does not book twice; lookups are scoped to the tenant
+- [x] T69 `integration` A run that fails with unread customer messages queues a new run for them; with none unread it queues nothing
+- [x] T70 `unit` A reply is placed in the prompt where it was generated, before any message that arrived while it was written
 
 ### A11 — Messages while the agent works
-- [ ] T46 `integration` A message arriving before an LLM call is included in that call
-- [ ] T47 `integration` A message after a decision but before the side effect: the step is `superseded` and the LLM re-asked
-- [ ] T48 `integration` A message arriving during the final reply triggers another turn before completion
-- [ ] T49 `e2e` A message after the refund executed: the refund stands and the LLM sees that it happened
+- [x] T46 `integration` A message arriving before an LLM call is included in that call
+- [x] T47 `integration` A message after a decision but before the side effect: the step is `superseded` and the LLM re-asked
+- [x] T48 `integration` A message arriving during the final reply triggers another turn before completion
+- [x] T49 `e2e` A message after the refund executed: the refund stands and the LLM sees that it happened
 
 ### Non-functional and remaining assumptions
 - [x] T50 `unit` LLM 429s back off with jitter and honour `Retry-After`; 3 failures fail the run with the canned reply
@@ -105,4 +107,4 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T54 `integration` Concurrent message inserts on one conversation get gap-free `seq` values visible in order; the A11 guard never misses a late-committing message (D18)
 - [x] T55 `integration` Two runs refunding the same order concurrently: only the amount actually remaining is reserved; the second is rejected by policy (D19)
 - [x] T56 `integration` A permanently failed refund releases its reservation, so the amount becomes refundable again (D19)
-- [ ] T57 `integration` A message inserted concurrently with run completion is always answered, either by another turn or by a new run (D20). *API half done: a message after a finished run starts a new run, all under the conversation lock. The worker half lands with the loop.*
+- [x] T57 `integration` A message inserted concurrently with run completion is always answered, either by another turn or by a new run (D20). *The race is forced: the message's transaction stays open until Postgres reports the worker waiting on the lock.*
