@@ -19,7 +19,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D12 | Refund policy enforced in code, not prompts | Accepted | 2026-11-28 |
 | D13 | SSE, not WebSocket, for streaming | Proposed | — |
 | D14 | asyncio workers run many runs per process | Proposed | — |
-| D15 | Fake payments is a separate service with its own storage | Proposed | — |
+| D15 | Fake payments is a separate service with its own storage | Accepted | 2026-11-28 |
 | D16 | Forced crash points via env vars for testing | Accepted | 2026-11-28 |
 
 ---
@@ -124,9 +124,25 @@ Every decision that shapes the build, with its status, reason, and the alternati
 ### D14 — asyncio workers run many runs per process
 - **Why:** Runs spend almost all their time waiting on the LLM or tools. One process can drive hundreds of runs, so about 10 workers cover 2,000 conversations. Each worker sends one batched heartbeat per tick.
 
-### D15 — Fake payments is a separate service with its own storage
-- **Rule:** The runtime reaches it only over HTTP. It honours `Idempotency-Key`. It can fail before committing, or commit and then return 500 or hang. It exposes `GET /ledger` for the chaos test.
-- **Why:** It behaves like an external API we don't control. The runtime cannot "cheat" by reading its tables.
+### D15 — Fake payments is a separate service with its own storage (Accepted 2026-11-28)
+- **Brief:** "`issue_refund` can write to a table, but it must behave like an external payment API that you don't control." A real provider lives elsewhere, can't join our transaction, and can time out or succeed while its answer is lost.
+- **Why not a table in our Postgres:** we could then commit the "payment" and the journal step in one transaction. The dangerous window would vanish and the tests would pass while proving nothing, because that's impossible with Stripe.
+- **Rule:**
+  - A separate container, reachable only over HTTP, with its own SQLite file the runtime cannot read.
+  - `POST /refunds` honours `Idempotency-Key`: a repeated key returns the stored original response and never pays twice.
+  - `GET /ledger` lists every refund for the chaos audit.
+  - Failure settings:
+
+  | Setting | Behaviour | Proves |
+  | --- | --- | --- |
+  | `LATENCY_MS` | Slow responses | Timeouts and retries behave |
+  | `FAIL_BEFORE_COMMIT_RATE` | Error, nothing paid | A retry pays exactly once |
+  | `FAIL_AFTER_COMMIT_RATE` | Pays, then 500 or hangs | A retry with the same key does **not** pay again |
+
+- **Why SQLite:** one file, zero setup, and visibly not our database. A fake needs correctness, not throughput.
+- **Rejected:**
+  - A `payments` table in our Postgres: hides the real problem.
+  - A second Postgres database: extra setup for no gain.
 
 ### D16 — Forced crash points via env vars (Accepted 2026-11-28)
 - **The dangerous window:** a side-effecting step goes (1) journal `started`, (2) call payments, (3) payments commits and answers, (4) journal `completed`. A crash between 3 and 4 means money moved but we have no record. In a naive system that's a double refund. The window lasts milliseconds, so random `docker kill`s every few seconds almost never hit it. The test would pass without proving the hard case.
