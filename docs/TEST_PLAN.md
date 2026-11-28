@@ -60,10 +60,10 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [ ] T32 `chaos` 200 conversations, random worker kills, LLM faults and forced crash points: 0 duplicate ledger entries, 0 stuck runs, exactly 1 reply per completed turn
 
 ### FR7 — Fake LLM
-- [ ] T33 `unit` Keyword rules return a tool call or a text reply
-- [ ] T34 `integration` Text streams token by token
-- [ ] T35 `integration` Each fault works when enabled: slow, timeout, 429 with `Retry-After`, invalid tool JSON
-- [ ] T36 `unit` Wording varies across calls; a seed makes it reproducible in tests
+- [x] T33 `unit` Keyword rules return a tool call or a text reply
+- [x] T34 `integration` Text streams token by token
+- [x] T35 `integration` Each fault works when enabled: slow, timeout, 429 with `Retry-After`, invalid tool JSON
+- [x] T36 `unit` Wording varies across calls; a seed makes it reproducible in tests
 
 ### FR8 — Fake payments
 - [x] T37 `integration` The same `Idempotency-Key` returns the same refund and writes one ledger row

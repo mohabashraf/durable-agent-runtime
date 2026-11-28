@@ -437,14 +437,39 @@ A failed check becomes a tool error that the LLM sees on its next turn; nothing 
 
 ## 7. Fake services
 
-### fake-llm (FR7)
-- **API:** `POST /v1/chat/completions`, OpenAI-compatible (`messages`, `tools`, `stream: true` → `delta` chunks; tool-call `arguments` is a JSON string) (D21).
-- **Rules:** keyword-driven on the conversation so far:
-  - "refund" + an order id → `lookup_order` → `issue_refund` → text
-  - "appointment" → `book_appointment` → text
-  - anything else → text
-- **Variation:** random phrasing and occasionally an extra `lookup_order`. A `SEED` env var makes it reproducible in tests.
-- **Faults** (env rate, or forced per request with `X-Fault`): `slow`, `timeout`, `rate_limit` (429 + `Retry-After`), `bad_json`.
+### fake-llm (FR7, D21)
+
+`services/fake_llm/`. `POST /v1/chat/completions` in the OpenAI format: `messages`, `tools` (only offered tools are ever called), `stream`.
+
+**Rules** (`rules.py`, pure functions). Only the current turn counts: everything after the last assistant text reply.
+
+| Customer says | Model does |
+| --- | --- |
+| "refund" + an order number (`#1001`, `order 1001`, `order number 1001`) | `lookup_order(order_id)` |
+| … then the lookup result arrives | `issue_refund(order_id, amount)`; the amount is the requested `$30` / `$30.50` in minor units, else the order total |
+| … then the refund result arrives | Text confirming the amount |
+| "refund" with no order number | Text asking for it |
+| An order number, no refund intent | `lookup_order`, then text with the order status |
+| "appointment"/"book" + a `YYYY-MM-DD` date | `book_appointment(slot=<date>T10:00:00Z)`, then text confirming |
+| "appointment" with no date | Text asking for a date |
+| "never mind" / "cancel" / "don't refund" | Text: stopped; or "already issued" if a refund went through this turn |
+| A tool result with `error`, unreadable JSON, or missing fields | Text explaining the error; never a crash, never a retry |
+| Anything else | Greeting |
+
+It never proposes a second refund in the same turn (mutation-checked). Wording is picked at random from templates, and with `EXTRA_LOOKUP_RATE` (default 0.1) it looks the order up again, at most twice. A seed makes all of it reproducible.
+
+**Streaming:** SSE chunks: the first carries `{"role": "assistant"}`, then one `{"content": token}` per word every `TOKEN_DELAY_MS` (default 20), then `finish_reason`, then `data: [DONE]`. A tool call streams as one delta. Tool-call `arguments` is always a JSON string.
+
+**Faults**, chosen per request (the `X-Fault` header wins over the configured rates):
+
+| Fault | Behaviour | Setting |
+| --- | --- | --- |
+| `rate_limit` | `429`, `Retry-After: 1`, `{"error": {"type": "rate_limit_error"}}` | `FAULT_RATE_RATE_LIMIT` |
+| `timeout` | Stalls `TIMEOUT_SECONDS` (60), then `504` | `FAULT_RATE_TIMEOUT` |
+| `slow` | Stalls `SLOW_SECONDS` (5), then answers normally | `FAULT_RATE_SLOW` |
+| `bad_json` | Tool-call `arguments` truncated so they don't parse (text replies unaffected) | `FAULT_RATE_BAD_JSON` |
+
+Compose maps these from `LLM_*` env vars, so the chaos run can turn them on.
 
 ### fake-payments (FR8, D15)
 

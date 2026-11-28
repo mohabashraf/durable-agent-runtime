@@ -34,6 +34,31 @@ services:
       redis:
         condition: service_healthy
 
+  # OpenAI-compatible fake model (FR7, D21). Faults are off by default;
+  # the chaos run turns them on through LLM_* variables.
+  fake-llm:
+    build:
+      context: .
+      target: runtime
+    command: >-
+      uvicorn services.fake_llm.main:app --host 0.0.0.0 --port 8002
+    environment:
+      TOKEN_DELAY_MS: ${LLM_TOKEN_DELAY_MS:-20}
+      EXTRA_LOOKUP_RATE: ${LLM_EXTRA_LOOKUP_RATE:-0.1}
+      FAULT_RATE_RATE_LIMIT: ${LLM_FAULT_RATE_RATE_LIMIT:-0}
+      FAULT_RATE_TIMEOUT: ${LLM_FAULT_RATE_TIMEOUT:-0}
+      FAULT_RATE_SLOW: ${LLM_FAULT_RATE_SLOW:-0}
+      FAULT_RATE_BAD_JSON: ${LLM_FAULT_RATE_BAD_JSON:-0}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8002/healthz')"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   # Behaves like an external payment API (D15). Only reachable over HTTP.
   fake-payments:
     build:
