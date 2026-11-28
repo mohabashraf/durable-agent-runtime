@@ -20,7 +20,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D13 | SSE, not WebSocket, for streaming | Proposed | — |
 | D14 | asyncio workers run many runs per process | Proposed | — |
 | D15 | Fake payments is a separate service with its own storage | Proposed | — |
-| D16 | Forced crash points via env vars for testing | Proposed | — |
+| D16 | Forced crash points via env vars for testing | Accepted | 2026-11-28 |
 
 ---
 
@@ -128,6 +128,16 @@ Every decision that shapes the build, with its status, reason, and the alternati
 - **Rule:** The runtime reaches it only over HTTP. It honours `Idempotency-Key`. It can fail before committing, or commit and then return 500 or hang. It exposes `GET /ledger` for the chaos test.
 - **Why:** It behaves like an external API we don't control. The runtime cannot "cheat" by reading its tables.
 
-### D16 — Forced crash points via env vars
-- **Rule:** For example, `CRASH_AFTER_TOOL_CALL=0.1` makes a worker exit between the payment call and recording its result, 10% of the time.
-- **Why:** Random `docker kill`s rarely hit the most dangerous window. This makes the chaos test prove it.
+### D16 — Forced crash points via env vars (Accepted 2026-11-28)
+- **The dangerous window:** a side-effecting step goes (1) journal `started`, (2) call payments, (3) payments commits and answers, (4) journal `completed`. A crash between 3 and 4 means money moved but we have no record. In a naive system that's a double refund. The window lasts milliseconds, so random `docker kill`s every few seconds almost never hit it. The test would pass without proving the hard case.
+- **Rule:** A test-only failpoint `CRASH_AFTER_TOOL_CALL` (probability, default `0`). After a side-effecting tool returns and before the result is recorded, the worker calls `os._exit(1)` with that probability. That's an instant death with no cleanup, like a power cut.
+  ```python
+  result = await payments.refund(order, amount, idempotency_key)
+  if random() < settings.crash_after_tool_call:  # 0 in production
+      os._exit(1)
+  await journal.complete(step, result)
+  ```
+- **In the chaos test:** set to `0.1`. With ~60 refunds, ~6 workers die exactly in the window and Docker restarts them. Each orphaned step is resumed by another worker with the same idempotency key, and the ledger audit must show every refund exactly once. Random kills still run alongside for broad coverage (mid-LLM call, mid-stream, idle).
+- **Why:** It turns "we believe the window is safe" into "the test hits the window every run". It's one `if` in one place, off by default.
+- **Prior art:** failpoints and fault injection, as used by FoundationDB, CockroachDB and etcd.
+- **Rejected:** Random kills only. Broad, but they almost never hit the case that matters.
