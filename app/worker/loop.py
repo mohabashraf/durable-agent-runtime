@@ -15,12 +15,14 @@ can't write anything (D11).
 
 import functools
 import json
+import logging
 import os
 import random
 import uuid
 from dataclasses import dataclass
 
 import asyncpg
+from redis.exceptions import RedisError
 
 from app.agent import tools
 from app.agent.llm_client import LLMClient, LLMUnavailableError
@@ -35,9 +37,12 @@ from app.agent.policy import (
 )
 from app.agent.prompt import build_messages, tool_specs
 from app.config import Settings
+from app.streaming import ReplyStream
 from app.worker import journal
 from app.worker.journal import Step
 from app.worker.lease import Claim, fenced
+
+log = logging.getLogger(__name__)
 
 # Neutral on purpose: it must not contradict a refund already made (D6).
 FAILURE_REPLY = (
@@ -65,10 +70,12 @@ class AgentLoop:
         settings: Settings,
         llm: LLMClient,
         payments: PaymentsClient,
+        stream: ReplyStream,
         crash_after_tool_call=None,
         rng: random.Random | None = None,
     ):
         self.pool = pool
+        self.stream = stream
         self.settings = settings
         self.llm = llm
         self.payments = payments
@@ -143,9 +150,28 @@ class AgentLoop:
                 await journal.insert_step(
                     conn, claim.run_id, seq, "llm", "started", {}, None, newest
                 )
+        # Text already shown for this step must be discarded if it is
+        # regenerated: after a crash (resume) or a mid-stream retry.
+        state = {"reset_first": resume is not None, "streamed": False}
+
+        async def on_token(text: str) -> None:
+            if state["reset_first"]:
+                await self._emit("reset", claim.run_id, seq)
+                state["reset_first"] = False
+            state["streamed"] = True
+            await self._emit("token", claim.run_id, seq, text)
+
+        async def on_retry() -> None:
+            if state["streamed"]:
+                state["reset_first"] = True
+                state["streamed"] = False
+
         try:
             reply = await self.llm.complete(
-                prompt, tool_specs(run.tenant.allowed_tools)
+                prompt,
+                tool_specs(run.tenant.allowed_tools),
+                on_token=on_token,
+                on_retry=on_retry,
             )
         except LLMUnavailableError:
             await self._fail(claim, run, newest)
@@ -259,11 +285,15 @@ class AgentLoop:
                     decision.as_tool_result(),
                 )
                 return True
-            if isinstance(decision, NeedsApproval):
+            parked = isinstance(decision, NeedsApproval)
+            if parked:
                 await self._park(conn, claim, run, seq, step_input, decision)
-                return False
-            arguments = decision.arguments
-            await _reserve(conn, claim, seq, step_input, arguments)
+            else:
+                arguments = decision.arguments
+                await _reserve(conn, claim, seq, step_input, arguments)
+        if parked:
+            await self._emit("end", claim.run_id, "waiting_approval")
+            return False
         await self._pay(claim, seq, arguments)
         return True
 
@@ -403,13 +433,17 @@ class AgentLoop:
         committed first and seen here, or the run completes first and
         the API starts a new run for it. Returns True if completed.
         """
+        text = step.output["text"]
         async with fenced(self.pool, claim) as conn:
             await _lock_conversation(conn, run)
             unseen = await _has_unseen(conn, run, step.seen_up_to)
-            await _save_reply(conn, claim, run, step.output["text"], step.seq)
+            message_id = await _save_reply(conn, claim, run, text, step.seq)
             if not unseen:
                 await _end_run(conn, claim, "completed")
-            return not unseen
+        await self._emit("done", claim.run_id, step.seq, message_id, text)
+        if not unseen:
+            await self._emit("end", claim.run_id, "completed")
+        return not unseen
 
     async def _fail(self, claim: Claim, run: RunContext, seen: int) -> None:
         """End the run with the canned reply (D6).
@@ -419,7 +453,9 @@ class AgentLoop:
         """
         async with fenced(self.pool, claim) as conn:
             await _lock_conversation(conn, run)
-            await _save_reply(conn, claim, run, FAILURE_REPLY, None)
+            message_id = await _save_reply(
+                conn, claim, run, FAILURE_REPLY, None
+            )
             await _end_run(conn, claim, "failed")
             if await _has_unseen(conn, run, seen):
                 await conn.execute(
@@ -428,6 +464,15 @@ class AgentLoop:
                     uuid.uuid4(),
                     run.conversation_id,
                 )
+        await self._emit("done", claim.run_id, None, message_id, FAILURE_REPLY)
+        await self._emit("end", claim.run_id, "failed")
+
+    async def _emit(self, event: str, *args) -> None:
+        """Best-effort stream event: Redis trouble never stops a run."""
+        try:
+            await getattr(self.stream, event)(*args)
+        except RedisError as exc:
+            log.warning("stream %s for run %s lost: %r", event, args[0], exc)
 
     async def _superseded(
         self,
@@ -519,16 +564,16 @@ async def _has_unseen(conn: asyncpg.Connection, run, seen_up_to) -> bool:
     )
 
 
-async def _save_reply(conn, claim, run, text, step_seq) -> None:
+async def _save_reply(conn, claim, run, text, step_seq) -> int:
     seq = await conn.fetchval(
         "UPDATE conversations SET last_seq = last_seq + 1 "
         "WHERE id = $1 RETURNING last_seq",
         run.conversation_id,
     )
-    await conn.execute(
+    return await conn.fetchval(
         "INSERT INTO messages "
         "(conversation_id, seq, role, content, run_id, step_seq) "
-        "VALUES ($1, $2, 'assistant', $3, $4, $5)",
+        "VALUES ($1, $2, 'assistant', $3, $4, $5) RETURNING id",
         run.conversation_id,
         seq,
         text,

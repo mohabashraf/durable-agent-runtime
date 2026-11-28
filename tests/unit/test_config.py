@@ -17,6 +17,8 @@ def test_defaults_match_the_architecture():
     assert settings.poll_interval_ms == 200
     assert settings.llm_url == "http://fake-llm:8002"
     assert settings.payments_url == "http://fake-payments:8001"
+    assert settings.stream_ttl_seconds == 300
+    assert settings.stream_block_ms == 5000
 
 
 def test_environment_overrides_defaults():
@@ -31,6 +33,8 @@ def test_environment_overrides_defaults():
             "POLL_INTERVAL_MS": "50",
             "LLM_URL": "http://llm:9",
             "PAYMENTS_URL": "http://pay:9",
+            "STREAM_TTL_SECONDS": "60",
+            "STREAM_BLOCK_MS": "250",
         }
     )
 
@@ -43,6 +47,8 @@ def test_environment_overrides_defaults():
     assert settings.poll_interval_ms == 50
     assert settings.llm_url == "http://llm:9"
     assert settings.payments_url == "http://pay:9"
+    assert settings.stream_ttl_seconds == 60
+    assert settings.stream_block_ms == 250
 
 
 def test_non_integer_value_names_the_variable():
@@ -68,7 +74,14 @@ def test_crash_probability_must_be_between_zero_and_one(value):
 
 @pytest.mark.parametrize(
     "name",
-    ["WORKER_SLOTS", "MAX_STEPS", "LLM_MAX_ATTEMPTS", "POLL_INTERVAL_MS"],
+    [
+        "WORKER_SLOTS",
+        "MAX_STEPS",
+        "LLM_MAX_ATTEMPTS",
+        "POLL_INTERVAL_MS",
+        "STREAM_TTL_SECONDS",
+        "STREAM_BLOCK_MS",
+    ],
 )
 def test_counts_must_be_positive(name):
     with pytest.raises(ValueError, match=name):

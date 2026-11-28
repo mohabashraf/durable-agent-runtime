@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from app import db
 from app.api import approvals, conversations
 from app.config import Settings
+from app.streaming import ReplyStream
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -21,6 +22,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.redis = redis.from_url(
             settings.redis_url, socket_connect_timeout=1
         )
+        app.state.stream = ReplyStream(
+            app.state.redis, settings.stream_ttl_seconds
+        )
         try:
             yield
         finally:
@@ -28,6 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.pool.close()
 
     app = FastAPI(title="Durable agent runtime", lifespan=lifespan)
+    app.state.settings = settings
     app.include_router(conversations.router)
     app.include_router(approvals.router)
 

@@ -1,16 +1,22 @@
 """Shared setup for agent loop tests: real Postgres, fake LLM and
 fake payments wired together through in-process HTTP."""
 
+import asyncio
+import contextlib
 import dataclasses
 import json
+import os
 import random
 import uuid
 
 import httpx
+import redis.asyncio as redis
+import uvicorn
 
 from app.agent.llm_client import LLMClient
 from app.agent.payments_client import PaymentsClient
 from app.config import Settings
+from app.streaming import ReplyStream
 from app.worker.lease import claim_runs
 from app.worker.loop import AgentLoop
 from services.fake_llm.config import LLMConfig
@@ -50,12 +56,16 @@ class Env:
     llm_transport: CountingTransport
     payments_http: httpx.AsyncClient
     payments_db: str
+    stream: ReplyStream | None = None
+    llm_base_url: str = "http://llm"
 
-    def loop(self, crash=None, payments=None, **settings_overrides):
+    def loop(
+        self, crash=None, payments=None, stream=None, **settings_overrides
+    ):
         settings = dataclasses.replace(self.settings, **settings_overrides)
         llm = LLMClient(
             httpx.AsyncClient(
-                transport=self.llm_transport, base_url="http://llm"
+                transport=self.llm_transport, base_url=self.llm_base_url
             ),
             max_attempts=settings.llm_max_attempts,
             sleep=NoSleep(),
@@ -65,7 +75,12 @@ class Env:
             self.payments_http, sleep=NoSleep(), rng=random.Random(1)
         )
         return AgentLoop(
-            self.pool, settings, llm, payments, crash_after_tool_call=crash
+            self.pool,
+            settings,
+            llm,
+            payments,
+            crash_after_tool_call=crash,
+            stream=stream or self.stream,
         )
 
     async def ledger(self):
@@ -99,8 +114,10 @@ class EnvContext:
             transport=httpx.ASGITransport(app=payments_app),
             base_url="http://payments",
         )
+        self.redis = redis.from_url(os.environ["REDIS_URL"])
         return Env(
             pool=pool,
+            stream=ReplyStream(self.redis),
             settings=Settings(),
             llm_transport=CountingTransport(httpx.ASGITransport(app=llm_app)),
             payments_http=payments_http,
@@ -108,6 +125,7 @@ class EnvContext:
         )
 
     async def __aexit__(self, *exc):
+        await self.redis.aclose()
         await self.lifespan.__aexit__(*exc)
 
 
@@ -207,3 +225,25 @@ LOOKUP_1001 = {
     "total": 8000,
     "tenant_id": "shop-a",
 }
+
+
+@contextlib.asynccontextmanager
+async def live_server(app):
+    """Serve an ASGI app over real HTTP on a free port.
+
+    httpx.ASGITransport buffers whole responses, which hides streaming;
+    tests about *when* bytes arrive need a real socket.
+    """
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+    )
+    task = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(5):
+            while not server.started:
+                await asyncio.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        await task

@@ -444,11 +444,20 @@ sequenceDiagram
     A-->>B: event done
 ```
 
-- **Stream key** `run:{run_id}`. Entries are `{type, attempt, data}` with `type ∈ token | reset | done`.
-- The worker `XADD`s each token as the LLM streams it. A worker resuming a run whose stream has tokens from an earlier attempt first writes `reset`.
-- On completion the worker writes `done` with the persisted message id, then `EXPIRE run:{id} 300`.
-- `GET /conversations/{id}/stream` (SSE) finds the active run and `XREAD BLOCK`s from `Last-Event-ID` (or `0`). Each SSE `id:` is the Redis entry id, so reconnects replay without duplicates.
-- If Redis has lost the stream, the client falls back to `GET /conversations/{id}`. The reply is always in Postgres.
+**As built** (`app/streaming.py`, the loop, `GET /conversations/{id}/stream`):
+
+| Event | Fields | Sent by the worker when |
+| --- | --- | --- |
+| `token` | `step`, `text` | The LLM streams a piece of text |
+| `reset` | `step` | Before regenerated text for that step: after a crash (resumed LLM step) or after a mid-stream LLM retry |
+| `done` | `step` (absent for the canned failure reply), `message_id`, `text` | The reply is committed in Postgres |
+| `end` | `status` | The run completed, failed, or parked for approval |
+
+- Values are stored as JSON in the stream, so numbers stay numbers. Each Redis entry id becomes the SSE `id:`.
+- Every append refreshes a 1-hour safety TTL; `end` shortens it to `STREAM_TTL_SECONDS` (300).
+- **Worker:** events are published after the transaction they describe commits. Redis errors are logged and ignored (`_emit`), so the reply is saved regardless.
+- **API:** `GET /conversations/{id}/stream[?run_id=]` picks the latest run (or the given one in this conversation), replays from `Last-Event-ID` (default `0`), and blocks on `XREAD` for `STREAM_BLOCK_MS`. It stops at `end`. If nothing arrives and Postgres says the run ended (or is waiting for approval), it sends a synthesized `end` without an id. If Redis is unreachable, it sends `end` with `stream_unavailable: true`. The client then reads the reply via `GET /conversations/{id}`.
+- **Testing note:** httpx's `ASGITransport` buffers whole responses. T26 runs the fake LLM and the API on real uvicorn sockets (`live_server`) so it can prove the first token arrives before the reply completes. On the real stack, tokens reach the client about 20 ms apart.
 
 ## 6. Guardrails (D12, FR9)
 
@@ -561,7 +570,7 @@ Settings: `PAYMENTS_DB_PATH`, `LATENCY_MS`, `FAIL_BEFORE_COMMIT_RATE`, `FAIL_AFT
 | `POST` | `/conversations` | `201 {id}` |
 | `POST` | `/conversations/{id}/messages` | Body `{content, client_message_id}`, both required. New message: `201 {message, run_id, run_created}`. Same `client_message_id` again: `200` with the original message and no new run (A7). |
 | `GET` | `/conversations/{id}` | Messages in `seq` order, plus the latest run with its status and steps (`input` and `output` as JSON) |
-| `GET` | `/conversations/{id}/stream` | SSE reply stream (`token`, `reset`, `done`), added in step 9 |
+| `GET` | `/conversations/{id}/stream?run_id=` | SSE: replay from `Last-Event-ID`, then live `token` / `reset` / `done` / `end` (section 5) |
 | `GET` | `/approvals?status=pending\|approved\|rejected` | The tenant's approvals; status optional |
 | `POST` | `/approvals/{id}` | `{"decision": "approve" \| "reject"}`: `200 {id, status}` and the run goes back to `queued`. Already decided: `409`. |
 | `GET` | `/healthz` | `200` if Postgres and Redis respond, else `503` |
@@ -585,6 +594,8 @@ Mutation-checked: dropping either lock, computing `seq` as `MAX(seq)+1`, ignorin
 | `DATABASE_URL`, `REDIS_URL` | compose values | api, worker |
 | `WORKER_SLOTS` | 50 | worker |
 | `POLL_INTERVAL_MS` | 200 | worker |
+| `STREAM_TTL_SECONDS` | 300 | worker, api |
+| `STREAM_BLOCK_MS` | 5000 | api |
 | `LEASE_SECONDS` / `HEARTBEAT_SECONDS` | 15 / 5 | worker |
 | `MAX_STEPS` / `LLM_MAX_ATTEMPTS` | 10 / 3 | worker |
 | `CRASH_AFTER_TOOL_CALL` | 0 | worker (D16, tests only) |

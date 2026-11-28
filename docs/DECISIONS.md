@@ -60,6 +60,11 @@ Every decision that shapes the build, with its status, reason, and the alternati
 
 ### D4 — Redis Streams carry reply tokens
 - **Rule:** The worker `XADD`s tokens to `run:{id}`. The API `XREAD`s and forwards over SSE, with replay via `Last-Event-ID`. The stream expires a few minutes after the run ends.
+- **As built (2026-11-29), refined from the first sketch** (which had `{type, attempt, data}` and no end marker):
+  - **Events** are `token {step, text}`, `reset {step}` (discard text shown for that step; it is being regenerated after a crash or a mid-stream LLM retry), `done {step?, message_id, text}` (the reply is saved; the canned failure reply has no step), and `end {status}`.
+  - **`end` was added** so a client knows when to stop. It is sent for `completed`, `failed` and `waiting_approval`, so no connection is held open for hours. A client reconnects later with `Last-Event-ID`.
+  - **Best effort on both sides.** The worker ignores Redis errors, so the run still completes and the reply is saved. The API ends the stream with the Postgres status if Redis is silent and the run has ended, or with `stream_unavailable` if Redis is unreachable.
+  - **Expiry.** Every append refreshes a 1-hour safety TTL; `end` shortens it to `STREAM_TTL_SECONDS` (300).
 - **Why:** The worker and the SSE connection live in different processes. Streams replay for late or reconnecting clients and keep high-frequency traffic off the database of record. If Redis loses a stream, the final reply is still in Postgres.
 - **Rejected:**
   - Postgres `LISTEN/NOTIFY`: no replay, 8 KB payload cap, token load on the source of truth.

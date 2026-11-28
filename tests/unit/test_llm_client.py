@@ -80,9 +80,10 @@ async def test_text_reply_is_collected_and_each_token_reported():
     transport, _ = scripted(text_stream("Hi ", "there"))
     tokens = []
 
-    reply = await client(transport).complete(
-        MESSAGES, [], on_token=tokens.append
-    )
+    async def on_token(token):
+        tokens.append(token)
+
+    reply = await client(transport).complete(MESSAGES, [], on_token=on_token)
 
     assert reply.text == "Hi there"
     assert reply.tool_call is None
@@ -195,3 +196,38 @@ async def test_stream_closed_without_done_marker_still_returns_the_text():
     reply = await client(transport).complete(MESSAGES, [])
 
     assert reply.text == "partial answer"
+
+
+class DroppedMidStream(httpx.AsyncByteStream):
+    """Sends one token, then the connection drops."""
+
+    async def __aiter__(self):
+        chunk = {"choices": [{"delta": {"content": "Hel"}}]}
+        yield f"data: {json.dumps(chunk)}\n\n".encode()
+        raise httpx.ReadError("connection dropped")
+
+
+async def test_retry_after_tokens_were_streamed_reports_a_reset():
+    transport, _ = scripted(
+        httpx.Response(200, stream=DroppedMidStream()), text_stream("Hello")
+    )
+    events = []
+
+    async def on_token(token):
+        events.append(("token", token))
+
+    async def on_retry():
+        events.append(("retry", None))
+
+    reply = await client(transport).complete(
+        MESSAGES, [], on_token=on_token, on_retry=on_retry
+    )
+
+    assert reply.text == "Hello"
+    assert events == [("token", "Hel"), ("retry", None), ("token", "Hello")]
+
+
+async def test_retry_without_callbacks_still_works():
+    transport, _ = scripted(httpx.Response(503), text_stream("ok"))
+
+    assert (await client(transport).complete(MESSAGES, [])).text == "ok"

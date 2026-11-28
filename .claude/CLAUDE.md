@@ -37,6 +37,7 @@ Python 3.12, FastAPI, asyncpg (Postgres), redis-py asyncio (Redis Streams), http
 - **Never mock Postgres or Redis** for claiming, leases, fencing, journal or streams. Test them against the real services from docker compose. Mock only at true external boundaries (fake LLM and fake payments HTTP) in unit tests.
 - **Test the failure paths deliberately**: crashes between steps, stale epochs, 429s, timeouts, invalid JSON, boundaries (refund exactly at the limit). The happy path is the easy part.
 - Tests are deterministic: seed randomness and inject clocks. No `sleep`-based assertions; poll with a timeout.
+- **Timing needs real sockets.** `httpx.ASGITransport` buffers whole responses. Any test about *when* bytes arrive (streaming) must use `live_server()` from `tests/integration/agent_env.py`.
 - **Prove a test can fail.** For a test guarding a race or invariant, remove the guard briefly and confirm the test goes red (mutation check). A test that passes either way protects nothing.
 
 ## Conventions

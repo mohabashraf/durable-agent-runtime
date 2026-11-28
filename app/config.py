@@ -18,6 +18,8 @@ class Settings:
     llm_max_attempts: int = 3
     crash_after_tool_call: float = 0.0
     poll_interval_ms: int = 200  # how often an idle worker looks for runs
+    stream_ttl_seconds: int = 300  # reply stream lifetime after the run
+    stream_block_ms: int = 5000  # SSE wait for new events before a check
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -43,6 +45,12 @@ class Settings:
             poll_interval_ms=_int(
                 env, "POLL_INTERVAL_MS", defaults.poll_interval_ms
             ),
+            stream_ttl_seconds=_int(
+                env, "STREAM_TTL_SECONDS", defaults.stream_ttl_seconds
+            ),
+            stream_block_ms=_int(
+                env, "STREAM_BLOCK_MS", defaults.stream_block_ms
+            ),
         )
         settings._validate()
         return settings
@@ -57,6 +65,8 @@ class Settings:
             ("MAX_STEPS", self.max_steps),
             ("LLM_MAX_ATTEMPTS", self.llm_max_attempts),
             ("POLL_INTERVAL_MS", self.poll_interval_ms),
+            ("STREAM_TTL_SECONDS", self.stream_ttl_seconds),
+            ("STREAM_BLOCK_MS", self.stream_block_ms),
         ):
             if value < 1:
                 raise ValueError(f"{name} must be at least 1")

@@ -1,14 +1,17 @@
 """Conversations and customer messages (FR1)."""
 
 import uuid
+from typing import Annotated
 
 import asyncpg
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 
 from app.api.deps import Pool, Tenant
 from app.db import ACTIVE_RUN_STATUSES
+from app.streaming import format_sse
 
 router = APIRouter()
 
@@ -122,6 +125,80 @@ async def get_conversation(
         "messages": [_message_body(m) for m in messages],
         "run": run_body,
     }
+
+
+@router.get("/conversations/{conversation_id}/stream")
+async def stream_reply(
+    conversation_id: uuid.UUID,
+    request: Request,
+    pool: Pool,
+    tenant: Tenant,
+    run_id: uuid.UUID | None = None,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    """SSE stream of a run's reply (FR5, D13).
+
+    Replays from ``Last-Event-ID`` (browsers send it on reconnect), then
+    follows live events until ``end``. If Redis has nothing new and the
+    run has ended, or Redis is unreachable, the stream ends with the
+    status from Postgres; the reply itself is always in Postgres (D4).
+    """
+    owner = await pool.fetchval(
+        "SELECT tenant_id FROM conversations WHERE id = $1", conversation_id
+    )
+    if owner != tenant:
+        raise HTTPException(404, "conversation not found")
+    run = await pool.fetchval(
+        "SELECT id FROM runs WHERE conversation_id = $1 "
+        "AND ($2::uuid IS NULL OR id = $2) ORDER BY created_at DESC LIMIT 1",
+        conversation_id,
+        run_id,
+    )
+    if run is None:
+        raise HTTPException(404, "no run to stream")
+    stream = request.app.state.stream
+    block_ms = request.app.state.settings.stream_block_ms
+
+    async def events():
+        after = last_event_id or "0"
+        while True:
+            try:
+                entries = await stream.read(run, after, block_ms)
+            except RedisError:
+                status = await _run_status(pool, run)
+                yield format_sse(
+                    None,
+                    {
+                        "type": "end",
+                        "status": status,
+                        "stream_unavailable": True,
+                    },
+                )
+                return
+            for entry_id, fields in entries:
+                yield format_sse(entry_id, fields)
+                after = entry_id
+                if fields["type"] == "end":
+                    return
+            if not entries:
+                status = await _run_status(pool, run)
+                if status in _STREAM_STOPS:
+                    yield format_sse(None, {"type": "end", "status": status})
+                    return
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+# A client stops listening once the run ends or waits for a human.
+_STREAM_STOPS = ("completed", "failed", "waiting_approval")
+
+
+async def _run_status(pool, run_id: uuid.UUID) -> str:
+    return await pool.fetchval("SELECT status FROM runs WHERE id = $1", run_id)
 
 
 async def _lock_conversation(

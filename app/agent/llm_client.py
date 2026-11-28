@@ -8,7 +8,7 @@ dropped connections, with exponential backoff and full jitter.
 import asyncio
 import json
 import random
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
@@ -56,8 +56,12 @@ class LLMClient:
         self,
         messages: list[dict],
         tools: list[dict],
-        on_token: Callable[[str], None] | None = None,
+        on_token: Callable[[str], Awaitable[None]] | None = None,
+        on_retry: Callable[[], Awaitable[None]] | None = None,
     ) -> LLMReply:
+        """Ask for one reply. ``on_token`` gets each text token as it
+        arrives; ``on_retry`` is told before a retry, so text already
+        streamed from a failed attempt can be discarded."""
         attempt = 1
         while True:
             try:
@@ -65,6 +69,8 @@ class LLMClient:
             except _RetryableError as exc:
                 if attempt == self.max_attempts:
                     raise LLMUnavailableError(str(exc)) from exc
+                if on_retry:
+                    await on_retry()
                 await self._sleep(self._delay(attempt, exc.retry_after))
                 attempt += 1
 
@@ -112,7 +118,7 @@ async def _read_stream(response: httpx.Response, on_token) -> LLMReply:
         if "content" in delta:
             text_parts.append(delta["content"])
             if on_token:
-                on_token(delta["content"])
+                await on_token(delta["content"])
         for call in delta.get("tool_calls") or []:
             tool_call = ToolCallOut(
                 id=call["id"],

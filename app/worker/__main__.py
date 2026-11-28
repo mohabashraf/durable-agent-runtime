@@ -10,11 +10,13 @@ import logging
 import signal
 
 import httpx
+import redis.asyncio as redis
 
 from app import db
 from app.agent.llm_client import LLMClient
 from app.agent.payments_client import PaymentsClient
 from app.config import Settings
+from app.streaming import ReplyStream
 from app.worker.loop import AgentLoop
 from app.worker.main import Worker
 
@@ -32,6 +34,7 @@ async def serve(
         base_url=settings.payments_url, timeout=10.0
     )
     pool = await db.create_pool(settings.database_url)
+    redis_client = redis.from_url(settings.redis_url)
     try:
         await db.apply_schema(pool)
         loop = AgentLoop(
@@ -39,10 +42,12 @@ async def serve(
             settings,
             LLMClient(llm_http, max_attempts=settings.llm_max_attempts),
             PaymentsClient(payments_http),
+            stream=ReplyStream(redis_client, settings.stream_ttl_seconds),
         )
         await Worker(pool, settings, loop.drive).run(stop)
     finally:
         await pool.close()
+        await redis_client.aclose()
         await llm_http.aclose()
         await payments_http.aclose()
 

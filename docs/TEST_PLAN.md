@@ -48,13 +48,13 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T24 `e2e` A message arriving during `waiting_approval` triggers a re-ask before the refund executes (A11)
 
 ### FR5 — Reply streaming
-- [ ] T25 `integration` Tokens are appended to `run:{id}` in order
-- [ ] T26 `e2e` An SSE client receives the first token before the reply completes
-- [ ] T27 `e2e` The `done` event carries the persisted message id
-- [ ] T28 `integration` Reconnecting with `Last-Event-ID` resumes without duplicates
-- [ ] T29 `e2e` A crash mid-stream sends `reset`, then the restarted reply
-- [ ] T30 `integration` The stream expires after its TTL (D4)
-- [ ] T31 `e2e` With the stream missing, GET conversation still returns the reply (D4)
+- [x] T25 `integration` Tokens are appended to `run:{id}` in order
+- [x] T26 `e2e` An SSE client receives the first token before the reply completes. *Runs the fake LLM and the API on real uvicorn sockets: httpx's ASGITransport buffers whole responses and at first hid the streaming (all tokens arrived in one burst).*
+- [x] T27 `e2e` The `done` event carries the persisted message id
+- [x] T28 `integration` Reconnecting with `Last-Event-ID` resumes without duplicates
+- [x] T29 `e2e` A crash mid-stream sends `reset`, then the restarted reply
+- [x] T30 `integration` The stream expires after its TTL (D4)
+- [x] T31 `e2e` With the stream missing, GET conversation still returns the reply (D4)
 
 ### FR6 — Chaos test
 - [ ] T32 `chaos` 200 conversations, random worker kills, LLM faults and forced crash points: 0 duplicate ledger entries, 0 stuck runs, exactly 1 reply per completed turn
@@ -90,6 +90,11 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T68 `integration` A resumed booking does not book twice; lookups are scoped to the tenant
 - [x] T69 `integration` A run that fails with unread customer messages queues a new run for them; with none unread it queues nothing
 - [x] T70 `unit` A reply is placed in the prompt where it was generated, before any message that arrived while it was written
+
+### Streaming details (D4)
+- [x] T74 `integration` An LLM connection dropped mid-reply is retried; the client gets `reset` before the regenerated text
+- [x] T75 `integration` A client connected before the first token keeps waiting until the run produces events
+- [x] T76 `integration` With Redis unreachable, the API ends the stream with the Postgres status and `stream_unavailable`; a parked run's stream ends with `waiting_approval`; a failed run streams the canned reply in `done`
 
 ### Approval resume (D23)
 - [x] T71 `integration` An approved refund still goes through the policy re-check: if the order was refunded elsewhere during the wait, nothing is over-paid
