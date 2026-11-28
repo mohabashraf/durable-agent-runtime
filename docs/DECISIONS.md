@@ -1,0 +1,112 @@
+# Decision log
+
+Every decision that shapes the build, with its status, reason, and the alternatives we rejected. **Accepted** means agreed. **Proposed** means it waits for the architecture review. Assumptions (A1–A12) live in [PRD.md](PRD.md#assumptions).
+
+| # | Decision | Status | Date |
+| --- | --- | --- | --- |
+| D1 | Python 3.12 + FastAPI | Accepted | 2026-11-25 |
+| D2 | New messages fold into the active run at checkpoints | Accepted | 2026-11-28 |
+| D3 | Payment API supports idempotency keys | Accepted | 2026-11-28 |
+| D4 | Redis Streams carry reply tokens | Accepted | 2026-11-28 |
+| D5 | Pending approvals never expire | Accepted | 2026-11-28 |
+| D6 | Failed runs send a neutral canned reply | Accepted | 2026-11-28 |
+| D7 | PEP 8 enforced with ruff, 79-character lines | Accepted | 2026-11-28 |
+| D8 | Public repo; assignment brief not committed | Accepted | 2026-11-28 |
+| D9 | Postgres is the source of truth and the queue | Proposed | — |
+| D10 | Run state is an append-only step journal | Proposed | — |
+| D11 | Leases with heartbeats and a fencing epoch | Proposed | — |
+| D12 | Refund policy enforced in code, not prompts | Proposed | — |
+| D13 | SSE, not WebSocket, for streaming | Proposed | — |
+| D14 | asyncio workers run many runs per process | Proposed | — |
+| D15 | Fake payments is a separate service with its own storage | Proposed | — |
+| D16 | Forced crash points via env vars for testing | Proposed | — |
+
+---
+
+## Accepted
+
+### D1 — Python 3.12 + FastAPI
+- **Why:** The author must explain and live-edit the code in the interview, and Python is the language they are most fluent in. asyncio fits I/O-bound agent runs, and FastAPI gives SSE and request validation with little code.
+- **Libraries:** asyncpg, redis-py (asyncio), httpx, pytest. No agent or workflow frameworks (brief rule).
+- **Rejected:** TypeScript (more build and typing boilerplate), Go (more code for a 3–4 hour budget).
+
+### D2 — New messages fold into the active run at checkpoints (A11)
+- **Rule:** A conversation never has a second active run. The worker picks up new messages at three checkpoints:
+  1. Before each LLM call, it loads all messages.
+  2. Before a side-effecting tool, if any message is newer than the LLM decision, it marks the step `superseded` and asks the LLM again.
+  3. Before completing, if any message is unseen, it runs another LLM turn.
+- **Why:** This needs the least code of the safe options, because the prompt is rebuilt from the DB anyway. It is also the only option where "never mind" stops a refund.
+- **Rejected:**
+  - Queue a new run: the refund still happens and the customer gets two replies.
+  - Cancel and restart: wasted work, bursts of messages starve the run, and cut-off streams.
+  - Queue plus customer cancel (Claude Code style): more code (endpoint, flag, new state). Customers type "never mind" rather than press Stop. Kept as a next step.
+
+### D3 — The payment API supports idempotency keys (A4)
+- **Rule:** Every side-effecting call sends `Idempotency-Key: {run_id}:{step_seq}`. A retry with the same key returns the original result.
+- **Why:** Without receiver-side idempotency, exactly-once effect is impossible. A crash after the call but before recording the result is indistinguishable from a call that never arrived. Stripe, Adyen and PayPal all work this way.
+- **Rejected:** Query-before-retry, which still races with an in-flight first request.
+
+### D4 — Redis Streams carry reply tokens
+- **Rule:** The worker `XADD`s tokens to `run:{id}`. The API `XREAD`s and forwards over SSE, with replay via `Last-Event-ID`. The stream expires a few minutes after the run ends.
+- **Why:** The worker and the SSE connection live in different processes. Streams replay for late or reconnecting clients and keep high-frequency traffic off the database of record. If Redis loses a stream, the final reply is still in Postgres.
+- **Rejected:**
+  - Postgres `LISTEN/NOTIFY`: no replay, 8 KB payload cap, token load on the source of truth.
+  - Redis Pub/Sub: no replay.
+  - Polling a table: laggy and heavy on the DB.
+  - Client connects to the worker: the client can't know which worker holds the run, and a crash breaks the connection.
+
+### D5 — Pending approvals never expire
+- **Why:** A waiting run is a row and holds no worker. Expiry needs a sweeper, customer messaging and tests the brief doesn't ask for.
+- **Next step:** A sweeper auto-rejects approvals older than a per-tenant TTL. This is a good candidate for the live change in the interview.
+
+### D6 — Failed runs send a neutral canned reply
+- **Rule:** After 3 LLM retries or the 10-step cap, the runtime persists a reply like "Sorry, I couldn't complete that. A team member will follow up." and marks the run `failed`.
+- **Why:** The customer is never left in silence. The wording is neutral, so it never contradicts a refund that already happened.
+
+### D7 — PEP 8 enforced with ruff
+- **Rule:** `ruff check` (pycodestyle E/W, pyflakes F, isort I, pep8-naming N) and `ruff format`, with a 79-character line length as PEP 8 specifies. Pre-commit runs both locally and CI runs both on every push.
+- **Why:** One fast tool replaces flake8, isort and black. Reviewers see a consistent style.
+
+### D8 — Public repo; the assignment brief is not committed
+- **Why:** Hams needs a link. The PDF is Hams' document, so `.gitignore` excludes `*.pdf`. The repo name avoids the company name.
+
+---
+
+## Proposed (confirm in architecture review)
+
+### D9 — Postgres is the source of truth and the queue
+- **Rule:** The `runs` table is the queue. Workers claim with `SELECT … FOR UPDATE SKIP LOCKED`.
+- **Why:** Run state and queue entry change in one transaction, so they cannot disagree. Postgres handles 2,000 conversations comfortably.
+- **Rejected:** RabbitMQ or Kafka, which add a second system that can drift from the DB.
+
+### D10 — Run state is an append-only step journal
+- **Rule:** Every LLM call and tool call is a `run_steps` row (`started → completed | failed | superseded`) that records both input and output. On resume the worker replays completed steps from their recorded output.
+- **Why:** Recording the LLM's *output* means a non-deterministic model is never re-asked mid-run. Side-effecting steps are committed as `started` before the external call (intent before effect).
+
+### D11 — Leases with heartbeats and a fencing epoch
+- **Rule:** Claiming a run sets a 15 s lease, renewed every 5 s, and increments `lease_epoch`. Every worker write includes `WHERE lease_epoch = :mine`.
+- **Why:** A dead worker's runs are reclaimed within about 20 s. Fencing stops a paused "zombie" worker from writing after another worker has taken over. Leases alone are not safe.
+
+### D12 — Refund policy enforced in code, not prompts
+- **Rule:** The LLM proposes and the code decides. Before `issue_refund`:
+  1. Arguments validate against a schema.
+  2. The `order_id` came from a `lookup_order` result in this run and belongs to this tenant.
+  3. The amount is at most the order total minus amounts already refunded.
+  4. Amounts above the tenant limit need human approval.
+  5. Tools are limited to the tenant's allowlist.
+  6. The run is capped at 10 steps.
+- **Why:** Customer text is untrusted. Prompt injection can talk the model into anything, but it cannot change the code paths.
+
+### D13 — SSE, not WebSocket, for streaming
+- **Why:** Streaming is one-way (server to client). SSE is plain HTTP, reconnects automatically with `Last-Event-ID`, and needs less code. Messages are sent with ordinary POSTs.
+
+### D14 — asyncio workers run many runs per process
+- **Why:** Runs spend almost all their time waiting on the LLM or tools. One process can drive hundreds of runs, so about 10 workers cover 2,000 conversations. Each worker sends one batched heartbeat per tick.
+
+### D15 — Fake payments is a separate service with its own storage
+- **Rule:** The runtime reaches it only over HTTP. It honours `Idempotency-Key`. It can fail before committing, or commit and then return 500 or hang. It exposes `GET /ledger` for the chaos test.
+- **Why:** It behaves like an external API we don't control. The runtime cannot "cheat" by reading its tables.
+
+### D16 — Forced crash points via env vars
+- **Rule:** For example, `CRASH_AFTER_TOOL_CALL=0.1` makes a worker exit between the payment call and recording its result, 10% of the time.
+- **Why:** Random `docker kill`s rarely hit the most dangerous window. This makes the chaos test prove it.
