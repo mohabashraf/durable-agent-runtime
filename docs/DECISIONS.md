@@ -1,6 +1,6 @@
 # Decision log
 
-Every decision that shapes the build, with its status, reason, and the alternatives we rejected. **Accepted** means agreed. **Proposed** means it waits for the architecture review. Assumptions (A1–A12) live in [PRD.md](PRD.md#assumptions).
+Every decision that shapes the build, with its status, reason, and the alternatives we rejected. All decisions were accepted by 2026-11-28; new ones are added here in the same commit as the code they shape. Assumptions (A1–A12) live in [PRD.md](PRD.md#assumptions).
 
 | # | Decision | Status | Date |
 | --- | --- | --- | --- |
@@ -13,17 +13,18 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D7 | PEP 8 enforced with ruff, 79-character lines | Accepted | 2026-11-28 |
 | D8 | Public repo; assignment brief not committed | Accepted | 2026-11-28 |
 | D17 | TDD, PRD-traced test plan, ≥ 90% coverage | Accepted | 2026-11-28 |
-| D9 | Postgres is the source of truth and the queue | Proposed | — |
-| D10 | Run state is an append-only step journal | Proposed | — |
-| D11 | Leases with heartbeats and a fencing epoch | Proposed | — |
+| D9 | Postgres is the source of truth and the queue | Accepted | 2026-11-28 |
+| D10 | Run state is an append-only step journal | Accepted | 2026-11-28 |
+| D11 | Leases with heartbeats and a fencing epoch | Accepted | 2026-11-28 |
 | D12 | Refund policy enforced in code, not prompts | Accepted | 2026-11-28 |
-| D13 | SSE, not WebSocket, for streaming | Proposed | — |
-| D14 | asyncio workers run many runs per process | Proposed | — |
+| D13 | SSE, not WebSocket, for streaming | Accepted | 2026-11-28 |
+| D14 | asyncio workers run many runs per process | Accepted | 2026-11-28 |
 | D15 | Fake payments is a separate service with its own storage | Accepted | 2026-11-28 |
 | D16 | Forced crash points via env vars for testing | Accepted | 2026-11-28 |
 | D18 | Per-conversation message counter, not serial ids | Accepted | 2026-11-28 |
 | D19 | Reserve refund amounts under the order lock before paying | Accepted | 2026-11-28 |
 | D20 | Message insert and run completion both lock the conversation | Accepted | 2026-11-28 |
+| D21 | Fake LLM speaks the OpenAI chat-completions format | Accepted | 2026-11-28 |
 
 ---
 
@@ -87,7 +88,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 
 ---
 
-## Proposed (confirm in architecture review)
+## Architecture (accepted 2026-11-28 in the architecture review)
 
 ### D9 — Postgres is the source of truth and the queue
 - **Rule:** The `runs` table is the queue. Workers claim with `SELECT … FOR UPDATE SKIP LOCKED`.
@@ -182,3 +183,17 @@ The common pattern: when two things can happen at the same moment, make them tak
 - **Race:** the worker checks "no unseen messages", and before it marks the run `completed`, the API inserts a message, sees the run still active, and creates no new run. The message is never answered.
 - **Rule:** the API's message insert and the worker's `persist_reply_and_complete` both start with `SELECT … FROM conversations WHERE id = $1 FOR UPDATE`. Either the worker goes first (run completes, the API then sees no active run and creates one) or the API goes first (the worker then sees an unseen message and runs another turn). Every message is answered.
 - **Rejected:** Re-checking for messages after completing. That narrows the gap but doesn't close it.
+
+---
+
+## Fake LLM
+
+### D21 — Fake LLM speaks the OpenAI chat-completions format (Accepted 2026-11-28)
+- **Rule:** `POST /v1/chat/completions` with `messages`, `tools` and `stream`. Tool calls come back as `tool_calls[{name, arguments}]`, where `arguments` is a **JSON string**. Text streams as SSE `data: {"delta": {"content": …}}` chunks ending in `data: [DONE]`.
+- **Why:**
+  - It's the de facto standard (OpenAI, Groq, Together, Mistral, Ollama, vLLM), so the worker handles exactly what it would with a real model.
+  - Swapping in a real provider is a URL and key change, not a rewrite.
+  - Reviewers recognise it instantly.
+  - Because `arguments` is a string, the brief's "invalid tool-call JSON" fault is genuinely malformed JSON (`"{\"order_id\": 12"`), just like real models produce.
+- **Cost:** about 30 more lines in the fake than a custom format.
+- **Rejected:** A custom `/generate` format: slightly less code, but unrealistic and not swappable.

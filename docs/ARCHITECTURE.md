@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status: draft for review.** Decisions D9–D16 in [DECISIONS.md](DECISIONS.md) are *Proposed* until this document is approved. Requirements live in [PRD.md](PRD.md), test cases in [TEST_PLAN.md](TEST_PLAN.md).
+> **Status: approved 2026-11-28.** Every decision referenced here is Accepted in [DECISIONS.md](DECISIONS.md). Requirements live in [PRD.md](PRD.md), test cases in [TEST_PLAN.md](TEST_PLAN.md).
 
 ## 0. Concepts in plain language
 
@@ -438,7 +438,7 @@ A failed check becomes a tool error that the LLM sees on its next turn; nothing 
 ## 7. Fake services
 
 ### fake-llm (FR7)
-- **API:** `POST /v1/chat/completions`, OpenAI-compatible (`messages`, `tools`, `stream: true` → `delta` chunks). *Proposed; awaiting confirmation.*
+- **API:** `POST /v1/chat/completions`, OpenAI-compatible (`messages`, `tools`, `stream: true` → `delta` chunks; tool-call `arguments` is a JSON string) (D21).
 - **Rules:** keyword-driven on the conversation so far:
   - "refund" + an order id → `lookup_order` → `issue_refund` → text
   - "appointment" → `book_appointment` → text
@@ -524,9 +524,6 @@ Dockerfile
   - Customer cancel.
   - An approval-expiry sweeper.
 
-## 12. Open questions for this review
+## 12. Review outcome
 
-1. Confirm D9, D13, D14, D15 (infrastructure).
-2. Fake LLM format: OpenAI-compatible or custom?
-3. Confirm D10, D11 (journal, leases and fencing) and D12, D16 (guardrails, forced crash points).
-4. Anything in the schema, loop or API you would change?
+Approved on 2026-11-28. D9–D16 were accepted; the review added D18–D20 (race conditions) and D21 (OpenAI-compatible fake LLM). No open questions remain.
