@@ -511,17 +511,29 @@ Settings: `PAYMENTS_DB_PATH`, `LATENCY_MS`, `FAIL_BEFORE_COMMIT_RATE`, `FAIL_AFT
 
 ## 8. API
 
-All endpoints require `X-Tenant-Id` (A1). Resources of other tenants return 404.
+`app/api/`. All endpoints require `X-Tenant-Id` (A1). A missing or unknown tenant gets `401`; another tenant's resources get `404`, so their existence isn't revealed.
 
-| Method | Path | Purpose |
+| Method | Path | Behaviour |
 | --- | --- | --- |
-| `POST` | `/conversations` | Create a conversation |
-| `POST` | `/conversations/{id}/messages` | Send a customer message (`client_message_id` required); returns message and run id |
-| `GET` | `/conversations/{id}` | Messages, current run, its status and steps |
-| `GET` | `/conversations/{id}/stream` | SSE reply stream (`token`, `reset`, `done`) |
-| `GET` | `/approvals?status=pending` | Pending approvals for the tenant |
-| `POST` | `/approvals/{id}` | `{"decision": "approve" \| "reject"}`; 409 if already decided |
-| `GET` | `/healthz` | Liveness |
+| `POST` | `/conversations` | `201 {id}` |
+| `POST` | `/conversations/{id}/messages` | Body `{content, client_message_id}`, both required. New message: `201 {message, run_id, run_created}`. Same `client_message_id` again: `200` with the original message and no new run (A7). |
+| `GET` | `/conversations/{id}` | Messages in `seq` order, plus the latest run with its status and steps (`input` and `output` as JSON) |
+| `GET` | `/conversations/{id}/stream` | SSE reply stream (`token`, `reset`, `done`), added in step 9 |
+| `GET` | `/approvals?status=pending\|approved\|rejected` | The tenant's approvals; status optional |
+| `POST` | `/approvals/{id}` | `{"decision": "approve" \| "reject"}`: `200 {id, status}` and the run goes back to `queued`. Already decided: `409`. |
+| `GET` | `/healthz` | `200` if Postgres and Redis respond, else `503` |
+
+**Posting a message is one transaction under the conversation row lock** (`SELECT … FOR UPDATE`):
+
+1. Lock the conversation (and check the tenant).
+2. Return the existing message if this `client_message_id` was already seen.
+3. Bump `conversations.last_seq` for the message's `seq` (D18).
+4. Insert the message.
+5. Create a `queued` run only if no run is active (A3, D20).
+
+Duplicates, sequence numbers and run creation can't interleave with each other or with a worker finishing the run. **Deciding an approval** locks the approval row the same way, so 20 simultaneous clicks produce exactly one winner and 19 `409`s.
+
+Mutation-checked: dropping either lock, computing `seq` as `MAX(seq)+1`, ignoring the active run, or skipping a tenant check each fails a test. The approval-lock bug at first survived a 2-request concurrency test; the test now fires 20 requests and catches it every time.
 
 ## 9. Configuration
 

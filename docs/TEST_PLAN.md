@@ -16,14 +16,14 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 ## Traceability matrix
 
 ### FR1 — API
-- [ ] T01 `integration` POST a message creates the message and a `queued` run in one transaction
-- [ ] T02 `integration` Same `client_message_id` sent 5 times creates 1 message and at most 1 run (A7)
-- [ ] T03 `integration` A message to a conversation with an active run creates no second run (A3)
-- [ ] T04 `integration` GET conversation returns messages, run status and steps
-- [ ] T05 `integration` Tenant B gets 404 for tenant A's conversation (A1, isolation)
-- [ ] T06 `integration` Missing `X-Tenant-Id` is rejected
-- [ ] T07 `integration` Approvals list filters by tenant and status
-- [ ] T08 `integration` Deciding an approval twice returns 409; deciding another tenant's returns 404
+- [x] T01 `integration` POST a message creates the message and a `queued` run in one transaction
+- [x] T02 `integration` Same `client_message_id` sent 5 times creates 1 message and at most 1 run (A7)
+- [x] T03 `integration` A message to a conversation with an active run creates no second run (A3)
+- [x] T04 `integration` GET conversation returns messages, run status and steps
+- [x] T05 `integration` Tenant B gets 404 for tenant A's conversation (A1, isolation)
+- [x] T06 `integration` Missing `X-Tenant-Id` is rejected
+- [x] T07 `integration` Approvals list filters by tenant and status
+- [x] T08 `integration` Deciding an approval twice returns 409; deciding another tenant's returns 404
 
 ### FR2 — Agent loop across processes
 - [ ] T09 `e2e` A text-only LLM answer completes the run with exactly one assistant message
@@ -99,7 +99,7 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [ ] T53 `integration` One heartbeat query renews the leases of all of a worker's runs (D14)
 
 ### Race conditions (D18–D20)
-- [ ] T54 `integration` Concurrent message inserts on one conversation get gap-free `seq` values visible in order; the A11 guard never misses a late-committing message (D18)
+- [x] T54 `integration` Concurrent message inserts on one conversation get gap-free `seq` values visible in order; the A11 guard never misses a late-committing message (D18)
 - [ ] T55 `integration` Two runs refunding the same order concurrently: only the amount actually remaining is reserved; the second is rejected by policy (D19)
 - [ ] T56 `integration` A permanently failed refund releases its reservation, so the amount becomes refundable again (D19)
-- [ ] T57 `integration` A message inserted concurrently with run completion is always answered, either by another turn or by a new run (D20)
+- [ ] T57 `integration` A message inserted concurrently with run completion is always answered, either by another turn or by a new run (D20). *API half done: a message after a finished run starts a new run, all under the conversation lock. The worker half lands with the loop.*

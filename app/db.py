@@ -1,8 +1,11 @@
 """Postgres pool and schema bootstrap."""
 
+import json
 from pathlib import Path
 
 import asyncpg
+
+ACTIVE_RUN_STATUSES = ("queued", "running", "waiting_approval")
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -23,8 +26,17 @@ _TABLES = (
 )
 
 
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    # jsonb in and out as plain Python dicts and lists.
+    await conn.set_type_codec(
+        "jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog"
+    )
+
+
 async def create_pool(dsn: str) -> asyncpg.Pool:
-    return await asyncpg.create_pool(dsn, min_size=1, max_size=10)
+    return await asyncpg.create_pool(
+        dsn, min_size=1, max_size=10, init=_init_connection
+    )
 
 
 async def apply_schema(pool: asyncpg.Pool) -> None:

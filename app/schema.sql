@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS approvals (
     status      text NOT NULL CHECK (status IN (
         'pending', 'approved', 'rejected'
     )),
+    created_at  timestamptz NOT NULL DEFAULT now(),
     decided_at  timestamptz,
     UNIQUE (run_id, step_seq)
 );

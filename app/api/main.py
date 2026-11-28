@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from app import db
+from app.api import approvals, conversations
 from app.config import Settings
 
 
@@ -27,6 +28,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.pool.close()
 
     app = FastAPI(title="Durable agent runtime", lifespan=lifespan)
+    app.include_router(conversations.router)
+    app.include_router(approvals.router)
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:
