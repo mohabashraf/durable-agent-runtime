@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from app import db, metrics
-from app.api import approvals, conversations
+from app.api import approvals, conversations, demo
 from app.config import Settings
 from app.streaming import ReplyStream
 from app.telemetry import context_from, setup_tracing, tracer
@@ -44,6 +44,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.include_router(conversations.router)
     app.include_router(approvals.router)
+    if settings.seed_demo_data:
+        app.include_router(demo.router)  # demo mode only (FR11)
 
     @app.middleware("http")
     async def observe(request: Request, call_next):

@@ -153,6 +153,23 @@ services:
       - prometheus
       - tempo
 
+  # Runs the Postman collection against the stack (FR11, D26):
+  #   docker compose --profile postman run --rm newman
+  newman:
+    profiles: ["postman"]
+    image: postman/newman:6.1.3-alpine
+    volumes:
+      - ./postman:/etc/postman:ro
+    command:
+      - run
+      - /etc/postman/agent-runtime.postman_collection.json
+      - --environment
+      - /etc/postman/docker.postman_environment.json
+      - --color
+      - "off"
+    depends_on:
+      - api
+
   # Tests and lint run here, never on the host:
   #   docker compose run --rm tests
   #   docker compose run --rm tests ruff check .

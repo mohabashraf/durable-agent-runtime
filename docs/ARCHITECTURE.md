@@ -573,6 +573,8 @@ Settings: `PAYMENTS_DB_PATH`, `LATENCY_MS`, `FAIL_BEFORE_COMMIT_RATE`, `FAIL_AFT
 | `GET` | `/approvals?status=pending\|approved\|rejected` | The tenant's approvals; status optional |
 | `POST` | `/approvals/{id}` | `{"decision": "approve" \| "reject"}`: `200 {id, status}` and the run goes back to `queued`. Already decided: `409`. |
 | `GET` | `/healthz` | `200` if Postgres and Redis respond, else `503` |
+| `GET` | `/metrics` | Prometheus text; no tenant needed (FR10) |
+| `POST` | `/demo/orders` | Demo mode only (`SEED_DEMO_DATA=1`): `{customer, total}` creates a fresh order (FR11) |
 
 **Posting a message is one transaction under the conversation row lock** (`SELECT … FOR UPDATE`):
 
@@ -595,6 +597,9 @@ Mutation-checked: dropping either lock, computing `seq` as `MAX(seq)+1`, ignorin
 | `POLL_INTERVAL_MS` | 200 | worker |
 | `STREAM_TTL_SECONDS` | 300 | worker, api |
 | `STREAM_BLOCK_MS` | 5000 | api |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty (compose: `http://tempo:4318`) | all services |
+| `METRICS_PORT` | 0 (compose: 9100) | worker |
+| `SEED_DEMO_DATA` | off (compose: `1`) | api |
 | `LEASE_SECONDS` / `HEARTBEAT_SECONDS` | 15 / 5 | worker |
 | `MAX_STEPS` / `LLM_MAX_ATTEMPTS` | 10 / 3 | worker |
 | `CRASH_AFTER_TOOL_CALL` | 0 | worker (D16, tests only) |
@@ -625,6 +630,8 @@ services/
   fake_llm/            main.py, rules.py, faults.py
   fake_payments/       main.py, store.py
 chaos/                 FR6 chaos test (python -m chaos)
+observability/         Prometheus, Tempo, Grafana provisioning + dashboard
+postman/               collection builder, collection, environments
   scenario.py  docker.py  runner.py  audit.py
 tests/
   unit/  integration/  e2e/
@@ -649,6 +656,42 @@ docker compose -f docker-compose.yml -f docker-compose.chaos.yml run --build --r
 | Runs reclaimed by another worker | 196 | 113 |
 | Audit (10 checks) | PASS | PASS |
 | Duration | 27 s | 24 s |
+
+## 10c. Observability and demo (FR10, FR11, D25, D26)
+
+```
+docker compose up -d --build          # Grafana http://localhost:3000, Prometheus :9090, Tempo :3200
+docker compose --profile postman run --rm newman   # the Postman collection, in Docker
+```
+
+**Traces (Tempo).** Hand-written spans, exported over OTLP/HTTP:
+
+```
+POST /conversations/{id}/messages            (api; trace id returned to the client)
+└─ run                    run.id, run.epoch  (worker; continues runs.trace_context)
+   ├─ llm.call            step, outcome      └─ fake-llm chat.completions   (provider side)
+   ├─ policy.evaluate     decision, reason
+   ├─ tool.lookup_order   outcome
+   ├─ payment.refund      idempotency_key    └─ fake-payments refund         (provider side)
+   └─ reply.save          run.completed
+```
+
+The API stores the W3C context of the request that creates a run. Every worker that claims the run continues it, so a crash shows up as an errored `run` span (epoch 1) followed by a resumed one (epoch 2) in the same trace.
+
+**Metrics (Prometheus).**
+- api: `http_requests_total`, `http_request_duration_seconds` by route template; `messages_received_total{duplicate}`; `runs_created_total`; and, read from Postgres at scrape time, `runs_by_status`, `approvals_pending`.
+- worker (port 9100, found by DNS):
+  - `runs_claimed_total{resumed}`, `leases_lost_total`, `worker_active_runs`
+  - `runs_finished_total{status}`, `run_duration_seconds{status}`
+  - `llm_call_duration_seconds{outcome}`, `llm_time_to_first_token_seconds`, `llm_retries_total`
+  - `tool_calls_total{tool,outcome}`, `tool_duration_seconds`, `payment_call_duration_seconds{outcome}`
+  - `refunds_total{outcome}` (issued, parked, rejected_by_policy, rejected_by_human, released)
+  - `decisions_superseded_total`, `stream_publish_errors_total`
+- fakes: `fake_requests_total`, `faults_injected_total{service,fault}`.
+
+**Grafana** opens on "Agent runtime": traffic and queue, end-to-end latency (run p50/p95/p99, time to first token, API p95), LLM, tools/payments/refunds, crash safety, and a table of recent run traces. Gauges shared by every process are queried with `job="api"` or `job="worker"`. Run-duration percentiles need two scrapes of a series, so they fill in once some traffic has run (the Postman runner or the chaos test).
+
+**Postman.** `postman/build.py` generates the collection: 11 folders, 60 requests, 74 assertions, one folder per PRD area, each request naming its case. Refund folders create fresh orders via the demo-only `POST /demo/orders`.
 
 ## 11. Scaling to 2,000 conversations
 

@@ -47,6 +47,11 @@ select = [
     "N",  # pep8-naming: snake_case, CapWords, UPPER_CASE
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Embedded JavaScript test scripts and prose shown inside Postman;
+# wrapping them at 79 columns would make both unreadable (D7).
+"postman/build.py" = ["E501"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
 

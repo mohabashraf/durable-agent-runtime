@@ -85,6 +85,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 
 ### D7 — PEP 8 enforced with ruff
 - **Rule:** `ruff check` (pycodestyle E/W, pyflakes F, isort I, pep8-naming N) and `ruff format`, with a 79-character line length as PEP 8 specifies. Both run inside the `tests` container (`docker compose run --rm tests ruff check .`) and in CI on every push. No local pre-commit hook (D22).
+- **One narrow exception (2026-11-29):** `postman/build.py` ignores E501 only. It holds JavaScript test scripts and prose that Postman shows, which can't be wrapped at 79 columns without becoming unreadable. Every other rule still applies to it.
 - **Why:** One fast tool replaces flake8, isort and black. Reviewers see a consistent style.
 
 ### D8 — Public repo; the assignment brief is not committed
@@ -309,3 +310,11 @@ The common pattern: when two things can happen at the same moment, make them tak
   - Polling uses `setNextRequest` with an attempt limit.
   - `docker compose --profile postman run --rm newman` runs it against the stack. The collection is also published to the author's Postman workspace.
 - **Why:** it makes every behaviour demonstrable by hand during the live session, and Newman keeps it from silently rotting.
+- **As built (2026-11-29):**
+  - `postman/build.py` generates the collection and both environments; a test checks the committed JSON equals its output.
+  - 11 folders, 60 requests, 74 assertions. Newman is green 3 runs in a row.
+  - Published: the `localhost` environment was created in the author's personal Postman workspace via the connector. The 92 KB collection is imported from the repo (Import → Link), because the connector would need it retyped inline.
+- **Drift found and fixed:**
+  - **Repeatability.** The first Newman run failed because demo order 1001 had already been refunded by earlier smoke tests; refunds are once-only by design. Each refund folder now creates its own order through a demo-only `POST /demo/orders` (registered only when `SEED_DEMO_DATA=1`; T90).
+  - **Trace polling.** Tempo can return a trace before every service's batch has arrived, so the trace request polls until all four services are present, not just until a `200`.
+  - **Gauge scoping (D25).** All processes import the metrics module, so api-only gauges were also exported as 0 by the workers. Dashboard queries now select `job="api"` / `job="worker"`, and a test enforces it.

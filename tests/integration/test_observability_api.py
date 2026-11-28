@@ -4,6 +4,7 @@ import dataclasses
 import os
 import uuid
 
+import httpx
 import pytest
 
 from app.api.main import create_app
@@ -102,3 +103,70 @@ async def test_unknown_route_is_counted_as_unmatched(api):
 
     text = (await api.get("/metrics")).text
     assert 'route="unmatched"' in text
+
+
+async def demo_app(test_database_url, seed: bool):
+    settings = dataclasses.replace(
+        Settings.from_env(os.environ),
+        database_url=test_database_url,
+        seed_demo_data=seed,
+    )
+    return create_app(settings)
+
+
+async def test_t90_demo_orders_can_be_created_when_demo_mode_is_on(
+    pool, test_database_url
+):
+    app = await demo_app(test_database_url, seed=True)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://api",
+            headers={"X-Tenant-Id": "demo"},
+        ) as client:
+            first = await client.post(
+                "/demo/orders", json={"customer": "Zed", "total": 8000}
+            )
+            second = await client.post(
+                "/demo/orders", json={"customer": "Zed", "total": 8000}
+            )
+
+    assert first.status_code == 201
+    assert first.json()["id"] != second.json()["id"]  # fresh every time
+    row = await pool.fetchrow(
+        "SELECT tenant_id, total FROM orders WHERE id = $1", first.json()["id"]
+    )
+    assert dict(row) == {"tenant_id": "demo", "total": 8000}
+
+
+async def test_t90_demo_orders_do_not_exist_outside_demo_mode(
+    pool, test_database_url
+):
+    app = await demo_app(test_database_url, seed=False)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://api"
+        ) as client:
+            response = await client.post(
+                "/demo/orders", json={"customer": "Zed", "total": 8000}
+            )
+
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("total", [0, -5, 80.5, "80"])
+async def test_t90_demo_order_totals_are_positive_minor_units(
+    pool, test_database_url, total
+):
+    app = await demo_app(test_database_url, seed=True)
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://api",
+            headers={"X-Tenant-Id": "demo"},
+        ) as client:
+            response = await client.post(
+                "/demo/orders", json={"customer": "Zed", "total": total}
+            )
+
+    assert response.status_code == 422

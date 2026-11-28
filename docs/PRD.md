@@ -146,6 +146,7 @@ Eleven requirements: FR1–FR6 map one-to-one to the brief, FR7–FR8 to its fak
 - One request per demonstrable test case, grouped by PRD area. Each request's description names the case (FR or T number), what should happen, and which Grafana panel or trace to look at.
 - Requests chain through collection variables and assert outcomes with Postman tests. Waits use polling with a limit, never fixed sleeps.
 - Demo data (tenant `demo`, orders under and over the limit) is seeded by the api when `SEED_DEMO_DATA=1`.
+- In demo mode only, `POST /demo/orders` creates a fresh order, so the collection can run repeatedly (a refunded order can't be refunded again). *Added after the first Newman run showed the collection wasn't repeatable.*
 - Acceptance: the collection passes when run with Newman in Docker against the stack, and it is published to the author's Postman workspace and committed to the repo.
 
 ## Non-functional requirements

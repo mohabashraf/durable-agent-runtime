@@ -12,6 +12,8 @@ The source of truth for scope and decisions is `docs/PRD.md`. Read it before cha
   - One test: `docker compose run --rm tests pytest -q tests/unit/test_config.py`
   - Lint: `docker compose run --rm tests sh -c "ruff check --fix . && ruff format ."`
   - Stack: `docker compose up --build`
+  - Postman (T89): `docker compose --profile postman run --rm newman`; regenerate with `docker compose run --rm tests python postman/build.py`
+  - Grafana: http://localhost:3000 (dashboard "Agent runtime"); Prometheus :9090; Tempo :3200
   - Chaos (T32): `docker compose -f docker-compose.yml -f docker-compose.chaos.yml up -d --build` then `... run --build --rm chaos`
 - The commit history is reviewed, so commit in small, meaningful steps.
 - The author must explain and live-edit every line in the interview. Prefer plain, readable code over clever abstractions.
