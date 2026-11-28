@@ -9,6 +9,8 @@ from dataclasses import dataclass
 class Settings:
     database_url: str = "postgresql://agent:agent@postgres:5432/agent"
     redis_url: str = "redis://redis:6379/0"
+    llm_url: str = "http://fake-llm:8002"
+    payments_url: str = "http://fake-payments:8001"
     lease_seconds: int = 15
     heartbeat_seconds: int = 5
     worker_slots: int = 50
@@ -24,6 +26,8 @@ class Settings:
         settings = cls(
             database_url=env.get("DATABASE_URL", defaults.database_url),
             redis_url=env.get("REDIS_URL", defaults.redis_url),
+            llm_url=env.get("LLM_URL", defaults.llm_url),
+            payments_url=env.get("PAYMENTS_URL", defaults.payments_url),
             lease_seconds=_int(env, "LEASE_SECONDS", defaults.lease_seconds),
             heartbeat_seconds=_int(
                 env, "HEARTBEAT_SECONDS", defaults.heartbeat_seconds

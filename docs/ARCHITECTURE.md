@@ -337,6 +337,20 @@ async def drive(run, epoch):
     await fail_with_canned_reply(run, epoch)                # D6
 ```
 
+**Implementation** (`app/worker/loop.py`, `journal.py`, `app/agent/`):
+
+- `drive()` is re-entrant. Each pass reloads the journal and does exactly one thing:
+  - a `started` step → resume it (LLM: ask again in the same step; refund: re-send the same key; booking or lookup: re-run)
+  - a completed text decision → persist the reply and complete the run
+  - a completed tool decision → act on it
+  - otherwise → make the next LLM call
+- **Step budget** (A8) is checked before any new step. **Consecutive malformed tool calls** (A12) are counted from the journal, so the count survives crashes. Either limit ends the run with the canned reply (D6).
+- **Local tools** (`lookup_order`, `book_appointment`) run and record in **one** fenced transaction. Bookings are also idempotent on `(run_id, step_seq)`.
+- **Refunds:** a single fenced transaction locks the looked-up orders (`order_facts`, rows in id order), runs `evaluate()` with fresh `refunded` totals, and either records the rejection, parks for approval, or records the step as `started` plus a `reserved` refund. Only then is the provider called with `Idempotency-Key: {run_id}:{seq}`.
+- After a successful payment: the failpoint (D16), then `issued` plus the step completed. A permanent refusal (4xx): `released` plus a tool error. A transient failure (5xx or timeout after the client's own retries) propagates: the run is left for lease expiry and resumed with the same key.
+- **LLM client:** OpenAI streaming with tokens reported to a callback (used for SSE in step 9). Retries 429 (honouring `Retry-After`), 5xx, timeouts, dropped connections and empty streams, with full-jitter backoff. Other 4xx errors aren't retried.
+- **Mutation-checked:** a new key per retry, no reservation, no order lock, ignoring the malformed-call limit or the step budget, unscoped lookups, non-idempotent bookings, a rejected payment that stays reserved, and a skipped failpoint are each caught. The concurrent-refund test (T55) at first missed the reservation and lock bugs. It now races 10 runs with payments gated until every policy check is done, and catches both bugs every time.
+
 ### Executing a side-effecting step (the crash-safe core)
 
 ```mermaid

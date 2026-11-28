@@ -15,6 +15,8 @@ def test_defaults_match_the_architecture():
     assert settings.llm_max_attempts == 3
     assert settings.crash_after_tool_call == 0.0
     assert settings.poll_interval_ms == 200
+    assert settings.llm_url == "http://fake-llm:8002"
+    assert settings.payments_url == "http://fake-payments:8001"
 
 
 def test_environment_overrides_defaults():
@@ -27,6 +29,8 @@ def test_environment_overrides_defaults():
             "WORKER_SLOTS": "7",
             "CRASH_AFTER_TOOL_CALL": "0.25",
             "POLL_INTERVAL_MS": "50",
+            "LLM_URL": "http://llm:9",
+            "PAYMENTS_URL": "http://pay:9",
         }
     )
 
@@ -37,6 +41,8 @@ def test_environment_overrides_defaults():
     assert settings.worker_slots == 7
     assert settings.crash_after_tool_call == 0.25
     assert settings.poll_interval_ms == 50
+    assert settings.llm_url == "http://llm:9"
+    assert settings.payments_url == "http://pay:9"
 
 
 def test_non_integer_value_names_the_variable():

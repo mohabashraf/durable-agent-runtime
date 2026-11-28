@@ -34,6 +34,32 @@ services:
       redis:
         condition: service_healthy
 
+  # Runs the agent loop. Three replicas; a crashed one is restarted and
+  # the others resume its runs after the lease expires (D11, D14).
+  worker:
+    build:
+      context: .
+      target: runtime
+    command: python -m app.worker
+    deploy:
+      replicas: 3
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://agent:agent@postgres:5432/agent
+      REDIS_URL: redis://redis:6379/0
+      LLM_URL: http://fake-llm:8002
+      PAYMENTS_URL: http://fake-payments:8001
+      CRASH_AFTER_TOOL_CALL: ${CRASH_AFTER_TOOL_CALL:-0}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      fake-llm:
+        condition: service_healthy
+      fake-payments:
+        condition: service_healthy
+
   # OpenAI-compatible fake model (FR7, D21). Faults are off by default;
   # the chaos run turns them on through LLM_* variables.
   fake-llm:

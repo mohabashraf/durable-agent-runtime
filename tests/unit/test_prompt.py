@@ -1,0 +1,143 @@
+"""Building the LLM prompt from stored messages and the journal (D10)."""
+
+import json
+
+import pytest
+
+from app.agent.prompt import SYSTEM_PROMPT, build_messages, tool_specs
+from app.worker.journal import Step
+
+pytestmark = pytest.mark.unit
+
+
+def msg(seq, content, role="customer"):
+    return {"seq": seq, "role": role, "content": content}
+
+
+def llm_step(seq, seen_up_to, output, status="completed"):
+    return Step(seq, "llm", status, {}, output, seen_up_to)
+
+
+def tool_step(seq, call_id, output, status="completed", name="lookup_order"):
+    return Step(
+        seq,
+        "tool",
+        status,
+        {"tool_call_id": call_id, "name": name, "arguments": "{}"},
+        output,
+        None,
+    )
+
+
+LOOKUP_CALL = {
+    "tool_call": {
+        "id": "c1",
+        "name": "lookup_order",
+        "arguments": '{"order_id": "1001"}',
+    }
+}
+
+
+def test_starts_with_the_system_prompt_then_the_conversation():
+    prompt, newest = build_messages([msg(1, "hi"), msg(2, "refund?")], [])
+
+    assert prompt == [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": "hi"},
+        {"role": "user", "content": "refund?"},
+    ]
+    assert newest == 2
+
+
+def test_earlier_assistant_replies_keep_their_role():
+    prompt, _ = build_messages(
+        [msg(1, "hi"), msg(2, "Hello!", role="assistant"), msg(3, "bye")], []
+    )
+
+    assert [m["role"] for m in prompt[1:]] == ["user", "assistant", "user"]
+
+
+def test_tool_call_and_result_follow_the_messages_the_llm_had_seen():
+    history = [msg(1, "Refund order #1001"), msg(2, "only the shoes")]
+    steps = [
+        llm_step(1, seen_up_to=1, output=LOOKUP_CALL),
+        tool_step(2, "c1", {"order_id": "1001", "total": 8000}),
+    ]
+
+    prompt, newest = build_messages(history, steps)
+
+    assert prompt[1] == {"role": "user", "content": "Refund order #1001"}
+    assert prompt[2] == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "c1",
+                "type": "function",
+                "function": {
+                    "name": "lookup_order",
+                    "arguments": '{"order_id": "1001"}',
+                },
+            }
+        ],
+    }
+    assert prompt[3] == {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": json.dumps({"order_id": "1001", "total": 8000}),
+    }
+    # The message that arrived after the LLM decided comes last (A11).
+    assert prompt[4] == {"role": "user", "content": "only the shoes"}
+    assert newest == 2
+
+
+def test_superseded_and_unfinished_steps_are_left_out():
+    history = [msg(1, "Refund order #1001")]
+    steps = [
+        llm_step(1, 1, LOOKUP_CALL, status="superseded"),
+        llm_step(2, 1, LOOKUP_CALL, status="started"),
+        tool_step(3, "c1", None, status="started"),
+    ]
+
+    prompt, _ = build_messages(history, steps)
+
+    assert prompt == [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": "Refund order #1001"},
+    ]
+
+
+def test_text_steps_and_approval_steps_add_nothing_extra():
+    history = [msg(1, "hi")]
+    steps = [
+        llm_step(1, 1, {"text": "Hello!"}),
+        Step(2, "approval", "completed", {}, {"decision": "approved"}, None),
+    ]
+
+    prompt, _ = build_messages(history, steps)
+
+    assert len(prompt) == 2
+
+
+def test_empty_history_includes_nothing_but_the_system_prompt():
+    prompt, newest = build_messages([], [])
+
+    assert prompt == [{"role": "system", "content": SYSTEM_PROMPT}]
+    assert newest == 0
+
+
+def test_tool_specs_only_offer_the_tenants_tools_in_openai_format():
+    specs = tool_specs(frozenset({"lookup_order", "issue_refund"}))
+
+    assert [s["function"]["name"] for s in specs] == [
+        "issue_refund",
+        "lookup_order",
+    ]
+    assert all(s["type"] == "function" for s in specs)
+    refund = specs[0]["function"]["parameters"]
+    assert refund["required"] == ["order_id", "amount"]
+    assert refund["properties"]["amount"]["type"] == "integer"
+
+
+def test_tool_specs_ignore_unknown_tool_names():
+    assert tool_specs(frozenset({"delete_database"})) == []

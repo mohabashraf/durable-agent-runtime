@@ -33,6 +33,8 @@ _LLM_FAILURES = frozenset(
         RejectReason.TOOL_NOT_ALLOWED,
     }
 )
+# As stored in a journal step's output, so the loop can count them.
+LLM_FAILURE_REASONS = frozenset(reason.value for reason in _LLM_FAILURES)
 
 
 @dataclass(frozen=True)
