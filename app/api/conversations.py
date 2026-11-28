@@ -9,9 +9,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 
+from app import metrics
 from app.api.deps import Pool, Tenant
 from app.db import ACTIVE_RUN_STATUSES
 from app.streaming import format_sse
+from app.telemetry import current_carrier, trace_id
 
 router = APIRouter()
 
@@ -52,6 +54,7 @@ async def post_message(
             body.client_message_id,
         )
         if existing:
+            metrics.MESSAGES_RECEIVED.labels("true").inc()
             run_id = await _latest_run_id(conn, conversation_id)
             return _message_response(existing, run_id, False, status=200)
 
@@ -76,15 +79,19 @@ async def post_message(
             conversation_id,
             list(ACTIVE_RUN_STATUSES),
         )
+        metrics.MESSAGES_RECEIVED.labels("false").inc()
         created = run_id is None
         if created:
             run_id = uuid.uuid4()
+            # The worker continues this request's trace (D25).
             await conn.execute(
-                "INSERT INTO runs (id, conversation_id, status) "
-                "VALUES ($1, $2, 'queued')",
+                "INSERT INTO runs (id, conversation_id, status, "
+                "trace_context) VALUES ($1, $2, 'queued', $3)",
                 run_id,
                 conversation_id,
+                current_carrier(),
             )
+            metrics.RUNS_CREATED.inc()
         return _message_response(message, run_id, created, status=201)
 
 
@@ -240,6 +247,7 @@ def _message_response(message, run_id, created: bool, status: int):
             "message": _message_body(message),
             "run_id": str(run_id) if run_id else None,
             "run_created": created,
+            "trace_id": trace_id(),  # look it up in Grafana / Tempo
         },
         status_code=status,
     )

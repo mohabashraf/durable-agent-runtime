@@ -5,6 +5,12 @@ import os
 
 import asyncpg
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 
 from app import db
 
@@ -60,3 +66,20 @@ async def pool(test_database_url):
     await db.truncate_all(pool)
     yield pool
     await pool.close()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def span_exporter():
+    """Every span any test produces lands here (D25)."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+    return exporter
+
+
+@pytest.fixture
+def spans(span_exporter):
+    """The exporter, emptied for this test."""
+    span_exporter.clear()
+    return span_exporter

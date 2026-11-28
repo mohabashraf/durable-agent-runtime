@@ -1,24 +1,33 @@
 """HTTP API entry point."""
 
+import time
 from contextlib import asynccontextmanager
 
 import redis.asyncio as redis
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app import db
+from app import db, metrics
 from app.api import approvals, conversations
 from app.config import Settings
 from app.streaming import ReplyStream
+from app.telemetry import context_from, setup_tracing, tracer
+
+# Scrapes and probes: counted, but not worth a trace each.
+_UNTRACED = ("/metrics", "/healthz")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    setup_tracing("api", settings.otel_endpoint)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.pool = await db.create_pool(settings.database_url)
         await db.apply_schema(app.state.pool)
+        if settings.seed_demo_data:
+            await db.apply_seed(app.state.pool)
         app.state.redis = redis.from_url(
             settings.redis_url, socket_connect_timeout=1
         )
@@ -36,6 +45,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(conversations.router)
     app.include_router(approvals.router)
 
+    @app.middleware("http")
+    async def observe(request: Request, call_next):
+        """One span and one latency sample per request (FR10).
+
+        The span continues an incoming ``traceparent``, so a client (or
+        Postman) can choose the trace id it will look up later.
+        """
+        started = time.perf_counter()
+        if request.url.path in _UNTRACED:
+            response = await call_next(request)
+        else:
+            with tracer.start_as_current_span(
+                f"{request.method} {request.url.path}",
+                context=context_from(dict(request.headers)),
+            ) as span:
+                response = await call_next(request)
+                route = _route(request)
+                span.update_name(f"{request.method} {route}")
+                span.set_attribute("http.route", route)
+                span.set_attribute("http.status_code", response.status_code)
+        route = _route(request)
+        metrics.HTTP_REQUESTS.labels(
+            "api", route, request.method, str(response.status_code)
+        ).inc()
+        metrics.HTTP_LATENCY.labels("api", route, request.method).observe(
+            time.perf_counter() - started
+        )
+        return response
+
+    @app.get("/metrics")
+    async def prometheus_metrics() -> Response:
+        """Prometheus scrape; queue gauges are read from Postgres now."""
+        pool = app.state.pool
+        for status in (
+            "queued",
+            "running",
+            "waiting_approval",
+            "completed",
+            "failed",
+        ):
+            metrics.RUNS_BY_STATUS.labels(status).set(0)
+        for row in await pool.fetch(
+            "SELECT status, count(*) AS n FROM runs GROUP BY status"
+        ):
+            metrics.RUNS_BY_STATUS.labels(row["status"]).set(row["n"])
+        metrics.APPROVALS_PENDING.set(
+            await pool.fetchval(
+                "SELECT count(*) FROM approvals WHERE status = 'pending'"
+            )
+        )
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
     @app.get("/healthz")
     async def healthz() -> JSONResponse:
         checks = {
@@ -47,6 +108,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(body, status_code=200 if healthy else 503)
 
     return app
+
+
+def _route(request: Request) -> str:
+    """The route template, so ids don't explode label cardinality."""
+    route = request.scope.get("route")
+    return route.path if route else "unmatched"
 
 
 async def _check(probe) -> str:

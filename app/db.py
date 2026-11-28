@@ -8,6 +8,7 @@ import asyncpg
 ACTIVE_RUN_STATUSES = ("queued", "running", "waiting_approval")
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+SEED_PATH = Path(__file__).with_name("seed.sql")
 
 # Any constant works; all processes must agree on it.
 _SCHEMA_LOCK_ID = 7_242_001
@@ -53,6 +54,11 @@ async def apply_schema(pool: asyncpg.Pool) -> None:
                 "SELECT pg_advisory_xact_lock($1)", _SCHEMA_LOCK_ID
             )
             await conn.execute(schema)
+
+
+async def apply_seed(pool: asyncpg.Pool) -> None:
+    """Demo tenant and orders (FR11); safe to run on every start."""
+    await pool.execute(SEED_PATH.read_text())
 
 
 async def truncate_all(pool: asyncpg.Pool) -> None:

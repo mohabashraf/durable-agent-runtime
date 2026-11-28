@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS runs (
     lease_owner         text,
     lease_expires_at    timestamptz,
     lease_epoch         bigint NOT NULL DEFAULT 0,      -- fencing (D11)
+    trace_context       jsonb,          -- W3C context of the creating request (D25)
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now()
 );
@@ -38,6 +39,8 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_run ON runs (conversation_id)
     WHERE status IN ('queued', 'running', 'waiting_approval');
 CREATE INDEX IF NOT EXISTS runs_claimable ON runs (status, lease_expires_at);
+-- Databases created before D25 get the column too.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS trace_context jsonb;
 
 CREATE TABLE IF NOT EXISTS messages (
     id                  bigserial PRIMARY KEY,

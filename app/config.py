@@ -20,6 +20,8 @@ class Settings:
     poll_interval_ms: int = 200  # how often an idle worker looks for runs
     stream_ttl_seconds: int = 300  # reply stream lifetime after the run
     stream_block_ms: int = 5000  # SSE wait for new events before a check
+    otel_endpoint: str = ""  # OTLP/HTTP base URL; empty = no export
+    seed_demo_data: bool = False  # demo tenant and orders (FR11)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -51,6 +53,11 @@ class Settings:
             stream_block_ms=_int(
                 env, "STREAM_BLOCK_MS", defaults.stream_block_ms
             ),
+            otel_endpoint=env.get(
+                "OTEL_EXPORTER_OTLP_ENDPOINT", defaults.otel_endpoint
+            ),
+            seed_demo_data=env.get("SEED_DEMO_DATA", "").lower()
+            in ("1", "true", "yes"),
         )
         settings._validate()
         return settings
