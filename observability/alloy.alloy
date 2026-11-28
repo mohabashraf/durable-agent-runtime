@@ -1,0 +1,34 @@
+// Ships the stdout of our services to Loki, labelled by compose service.
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  // Default is 1m: workers start after Alloy, so they went unseen.
+  refresh_interval = "5s"
+}
+
+discovery.relabel "services" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["service"]
+    regex         = "api|worker|fake-llm|fake-payments"
+    action        = "keep"
+  }
+}
+
+loki.source.docker "services" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.services.rules
+  forward_to    = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

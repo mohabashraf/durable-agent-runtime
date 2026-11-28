@@ -16,3 +16,21 @@ datasources:
     jsonData:
       serviceMap:
         datasourceUid: prometheus
+      # From a span, open the log lines of the same trace.
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: "-5m"
+        spanEndTimeShift: "5m"
+        customQuery: true
+        query: '{service=~".+"} |= "$${__trace.traceId}"'
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://loki:3100
+    jsonData:
+      # From a log line, open its trace.
+      derivedFields:
+        - name: TraceID
+          datasourceUid: tempo
+          matcherRegex: '"trace_id": "(\w+)"'
+          url: "$${__value.raw}"

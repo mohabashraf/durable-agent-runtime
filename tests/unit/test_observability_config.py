@@ -46,6 +46,8 @@ def panels() -> list[dict]:
 def test_dashboard_only_queries_metrics_the_code_defines():
     known = defined_series()
     for panel in panels():
+        if panel["datasource"]["uid"] != "prometheus":
+            continue  # LogQL / TraceQL are checked elsewhere
         for target in panel["targets"]:
             if "expr" not in target:
                 continue
@@ -63,7 +65,7 @@ def test_every_panel_has_a_title_description_and_known_datasource():
         (OBS / "grafana/provisioning/datasources/datasources.yml").read_text()
     )["datasources"]
     uids = {d["uid"] for d in datasources}
-    assert uids == {"prometheus", "tempo"}
+    assert uids == {"prometheus", "tempo", "loki"}
     for panel in panels():
         assert panel["title"]
         assert panel.get("description"), panel["title"]
@@ -149,3 +151,38 @@ def test_t91_exemplars_are_stored_and_link_to_tempo():
     assert latency
     for panel in latency:
         assert all(t.get("exemplar") for t in panel["targets"]), panel["title"]
+
+
+def test_t92_logs_flow_to_loki_and_link_to_traces():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    services = compose["services"]
+    assert services["loki"]["image"] == "grafana/loki:3.2.1"
+    assert services["alloy"]["image"] == "grafana/alloy:v1.4.3"
+    assert any("docker.sock" in v for v in services["alloy"]["volumes"])
+    # Workers start after Alloy; the 1m default refresh hid them.
+    assert 'refresh_interval = "5s"' in (OBS / "alloy.alloy").read_text()
+    for name in ("api", "worker", "fake-llm", "fake-payments"):
+        assert services[name]["environment"]["LOG_JSON"] == "1", name
+    datasources = {
+        d["uid"]: d
+        for d in yaml.safe_load(
+            (
+                OBS / "grafana/provisioning/datasources/datasources.yml"
+            ).read_text()
+        )["datasources"]
+    }
+    [field] = datasources["loki"]["jsonData"]["derivedFields"]
+    assert field["datasourceUid"] == "tempo"
+    assert (
+        datasources["tempo"]["jsonData"]["tracesToLogsV2"]["datasourceUid"]
+        == "loki"
+    )
+    logs = [p for p in panels() if p["datasource"]["uid"] == "loki"]
+    assert logs and logs[0]["type"] == "logs"
+
+
+def test_tempo_streams_search_results_to_grafana():
+    # Grafana 11 runs TraceQL searches as streams; without this the
+    # "Recent run traces" panel fails while direct Tempo calls work.
+    tempo = yaml.safe_load((OBS / "tempo.yaml").read_text())
+    assert tempo["stream_over_http_enabled"] is True

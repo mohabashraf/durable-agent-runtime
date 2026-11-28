@@ -1,4 +1,7 @@
 # Single-binary Tempo receiving OTLP/HTTP from every service (D25).
+# Grafana runs TraceQL searches as streams over the HTTP port.
+stream_over_http_enabled: true
+
 server:
   http_listen_port: 3200
 

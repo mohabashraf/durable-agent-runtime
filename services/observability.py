@@ -17,3 +17,9 @@ FAULTS = Counter(
 def metrics_response(request: Request) -> Response:
     encoder, content_type = choose_encoder(request.headers.get("accept", ""))
     return Response(encoder(REGISTRY), media_type=content_type)
+
+
+def preset_faults(service: str, faults) -> None:
+    """Zero-valued fault series, so rates work from the first fault."""
+    for fault in faults:
+        FAULTS.labels(service, fault)

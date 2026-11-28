@@ -63,6 +63,15 @@ class Worker:
             self._running[claim.run_id] = (claim, task)
             resumed = "true" if claim.epoch > 1 else "false"
             metrics.RUNS_CLAIMED.labels(resumed).inc()
+            log.info(
+                "run claimed",
+                extra={
+                    "run_id": str(claim.run_id),
+                    "epoch": claim.epoch,
+                    "resumed": claim.epoch > 1,
+                    "worker": self.worker_id,
+                },
+            )
         metrics.ACTIVE_RUNS.set(len(self._running))
         return claims
 

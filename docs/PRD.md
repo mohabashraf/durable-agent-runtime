@@ -139,6 +139,7 @@ Eleven requirements: FR1–FR6 map one-to-one to the brief, FR7–FR8 to its fak
 - Prometheus metrics from the api, every worker and both fake services. These cover request rates and latency, end-to-end run latency, time to first token, LLM latency and retries, tool and payment latency and outcomes, refunds by outcome, approvals pending, runs by status, leases lost, runs resumed, checkpoint supersedes, and faults injected.
 - One distributed trace per run, viewable in Grafana (Tempo). It covers the API request, every worker that touched the run (including after a crash), each LLM call, policy decision, tool call and payment, and the provider side of the LLM and payment calls.
 - Grafana starts with the data sources and a dashboard already provisioned. The trace id is returned on message submission so a single flow can be found.
+- *Added later on 2026-11-29:* latency points link to their traces (exemplars), and JSON logs from every service go to Loki with `trace_id` and `run_id`, linked to traces in both directions.
 - Acceptance: on the running stack, a refund produces nonzero values for the latency histograms and refund counters in Prometheus, and its trace in Tempo has spans from the api, a worker, fake-llm and fake-payments.
 
 **FR11 — Postman collection** *(added 2026-11-29)*

@@ -6,6 +6,7 @@ naive retries pay twice.
 """
 
 import asyncio
+import logging
 import os
 import random
 from contextlib import asynccontextmanager
@@ -15,11 +16,17 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from app.logs import configure_logging
 from app.telemetry import context_from, setup_tracing, tracer
 from services.fake_payments.config import PaymentsConfig
 from services.fake_payments.faults import Fault, choose_fault
 from services.fake_payments.store import IdempotencyConflictError, RefundStore
-from services.observability import FAKE_REQUESTS, FAULTS, metrics_response
+from services.observability import (
+    FAKE_REQUESTS,
+    FAULTS,
+    metrics_response,
+    preset_faults,
+)
 
 
 class RefundRequest(BaseModel):
@@ -35,6 +42,9 @@ def create_app(config: PaymentsConfig | None = None, sleep=asyncio.sleep):
     setup_tracing(
         "fake-payments", os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
     )
+    if os.environ.get("LOG_JSON") == "1":
+        configure_logging("fake-payments")
+    preset_faults("fake-payments", [f.value for f in Fault])
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -61,6 +71,9 @@ def create_app(config: PaymentsConfig | None = None, sleep=asyncio.sleep):
         ) as span:
             response, outcome = await _refund(body, idempotency_key, x_fault)
             span.set_attribute("fake.outcome", outcome)
+            logging.getLogger(__name__).info(
+                "payment request", extra={"outcome": outcome}
+            )
         FAKE_REQUESTS.labels("fake-payments", outcome).inc()
         return response
 

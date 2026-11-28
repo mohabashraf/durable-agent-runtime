@@ -1,5 +1,6 @@
 """HTTP API entry point."""
 
+import logging
 import time
 from contextlib import asynccontextmanager
 
@@ -12,8 +13,11 @@ from prometheus_client.exposition import choose_encoder
 from app import db, metrics
 from app.api import approvals, conversations, demo
 from app.config import Settings
+from app.logs import configure_logging
 from app.streaming import ReplyStream
 from app.telemetry import context_from, exemplar, setup_tracing, tracer
+
+log = logging.getLogger(__name__)
 
 # Scrapes and probes: counted, but not worth a trace each.
 _UNTRACED = ("/metrics", "/healthz")
@@ -22,6 +26,8 @@ _UNTRACED = ("/metrics", "/healthz")
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     setup_tracing("api", settings.otel_endpoint)
+    if settings.log_json:
+        configure_logging("api")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -70,6 +76,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 span.set_attribute("http.route", route)
                 span.set_attribute("http.status_code", response.status_code)
                 link = exemplar()  # latency sample -> this trace
+                log.info(
+                    "request",
+                    extra={
+                        "method": request.method,
+                        "route": route,
+                        "status": response.status_code,
+                        "duration_ms": round(
+                            (time.perf_counter() - started) * 1000, 2
+                        ),
+                    },
+                )
         route = _route(request)
         metrics.HTTP_REQUESTS.labels(
             "api", route, request.method, str(response.status_code)

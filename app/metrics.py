@@ -79,3 +79,37 @@ SUPERSEDED = Counter(
 STREAM_ERRORS = Counter(
     "stream_publish_errors_total", "Reply stream events lost to Redis errors"
 )
+
+
+def _preset() -> None:
+    """Create every known label combination at 0 at process start.
+
+    A counter first seen at 4 has no earlier sample, so rate() and
+    increase() can't count it; zero-valued series fix that.
+    """
+    for resumed in ("true", "false"):
+        RUNS_CLAIMED.labels(resumed)
+    for status in ("completed", "failed", "waiting_approval"):
+        RUNS_FINISHED.labels(status)
+        RUN_DURATION.labels(status)
+    for outcome in ("text", "tool_call", "unavailable"):
+        LLM_DURATION.labels(outcome)
+    for tool in ("lookup_order", "book_appointment"):
+        TOOL_DURATION.labels(tool)
+        for outcome in ("ok", "error", "rejected"):
+            TOOL_CALLS.labels(tool, outcome)
+    for outcome in (
+        "issued",
+        "parked",
+        "rejected_by_policy",
+        "rejected_by_human",
+        "released",
+    ):
+        REFUNDS.labels(outcome)
+    for outcome in ("ok", "rejected", "unavailable"):
+        PAYMENT_DURATION.labels(outcome)
+    for duplicate in ("true", "false"):
+        MESSAGES_RECEIVED.labels(duplicate)
+
+
+_preset()

@@ -1,5 +1,6 @@
 """Human approval of refunds above the tenant limit (FR4)."""
 
+import logging
 import uuid
 from typing import Literal
 
@@ -7,6 +8,8 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from app.api.deps import Pool, Tenant
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -73,4 +76,12 @@ async def decide(
             "WHERE id = $1 AND status = 'waiting_approval'",
             approval["run_id"],
         )
+    log.info(
+        "approval decided",
+        extra={
+            "approval_id": str(approval_id),
+            "run_id": str(approval["run_id"]),
+            "decision": new_status,
+        },
+    )
     return {"id": str(approval_id), "status": new_status}

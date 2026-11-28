@@ -6,6 +6,7 @@ seeded RNG, and can be told to misbehave like a real provider.
 
 import asyncio
 import json
+import logging
 import os
 import random
 import time
@@ -17,11 +18,17 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.logs import configure_logging
 from app.telemetry import context_from, setup_tracing, tracer
 from services.fake_llm.config import LLMConfig
 from services.fake_llm.faults import LLMFault, choose_fault, corrupt_json
 from services.fake_llm.rules import Text, ToolCall, decide, tokenize
-from services.observability import FAKE_REQUESTS, FAULTS, metrics_response
+from services.observability import (
+    FAKE_REQUESTS,
+    FAULTS,
+    metrics_response,
+    preset_faults,
+)
 
 MODEL = "fake-llm"
 
@@ -48,6 +55,9 @@ def create_app(config: LLMConfig | None = None, sleep=asyncio.sleep):
     setup_tracing(
         "fake-llm", os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
     )
+    if os.environ.get("LOG_JSON") == "1":
+        configure_logging("fake-llm")
+    preset_faults("fake-llm", [f.value for f in LLMFault])
     app = FastAPI(title="fake-llm")
 
     @app.post("/v1/chat/completions")
@@ -63,6 +73,9 @@ def create_app(config: LLMConfig | None = None, sleep=asyncio.sleep):
         ) as span:
             response, outcome = await _answer(request, x_fault)
             span.set_attribute("fake.outcome", outcome)
+            logging.getLogger(__name__).info(
+                "llm request", extra={"outcome": outcome}
+            )
         FAKE_REQUESTS.labels("fake-llm", outcome).inc()
         return response
 

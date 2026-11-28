@@ -696,6 +696,48 @@
         "y": 46
       },
       "id": 23
+    },
+    {
+      "type": "row",
+      "title": "Logs (Loki)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 56
+      }
+    },
+    {
+      "id": 25,
+      "type": "logs",
+      "title": "Logs from every service",
+      "description": "JSON log lines from the api, workers and fake services (via Alloy). Each line inside a run carries run_id and trace_id; click the TraceID link to open the trace. Filter with LogQL, e.g. {service=\"worker\"} | json | message=\"payment\".",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 57
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "expr": "{service=~\"api|worker|fake-llm|fake-payments\"}"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      }
     }
   ]
 }

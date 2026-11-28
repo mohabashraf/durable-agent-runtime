@@ -1,5 +1,6 @@
 """Conversations and customer messages (FR1)."""
 
+import logging
 import uuid
 from typing import Annotated
 
@@ -14,6 +15,8 @@ from app.api.deps import Pool, Tenant
 from app.db import ACTIVE_RUN_STATUSES
 from app.streaming import format_sse
 from app.telemetry import current_carrier, trace_id
+
+log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -55,6 +58,13 @@ async def post_message(
         )
         if existing:
             metrics.MESSAGES_RECEIVED.labels("true").inc()
+            log.info(
+                "message received",
+                extra={
+                    "conversation_id": str(conversation_id),
+                    "duplicate": True,
+                },
+            )
             run_id = await _latest_run_id(conn, conversation_id)
             return _message_response(existing, run_id, False, status=200)
 
@@ -92,6 +102,15 @@ async def post_message(
                 current_carrier(),
             )
             metrics.RUNS_CREATED.inc()
+        log.info(
+            "message received",
+            extra={
+                "conversation_id": str(conversation_id),
+                "run_id": str(run_id),
+                "run_created": created,
+                "duplicate": False,
+            },
+        )
         return _message_response(message, run_id, created, status=201)
 
 

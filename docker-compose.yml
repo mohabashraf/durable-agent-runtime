@@ -23,11 +23,14 @@ services:
     build:
       context: .
       target: runtime
+    command: >-
+      uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --no-access-log
     environment:
       DATABASE_URL: postgresql://agent:agent@postgres:5432/agent
       REDIS_URL: redis://redis:6379/0
       OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
       SEED_DEMO_DATA: "1"
+      LOG_JSON: "1"
     ports:
       - "8000:8000"
     depends_on:
@@ -54,6 +57,7 @@ services:
       CRASH_AFTER_TOOL_CALL: ${CRASH_AFTER_TOOL_CALL:-0}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
       METRICS_PORT: "9100"
+      LOG_JSON: "1"
     depends_on:
       postgres:
         condition: service_healthy
@@ -71,7 +75,7 @@ services:
       context: .
       target: runtime
     command: >-
-      uvicorn services.fake_llm.main:app --host 0.0.0.0 --port 8002
+      uvicorn services.fake_llm.main:app --host 0.0.0.0 --port 8002 --no-access-log
     ports:
       - "8002:8002"  # for Postman fault demos
     environment:
@@ -82,6 +86,7 @@ services:
       FAULT_RATE_SLOW: ${LLM_FAULT_RATE_SLOW:-0}
       FAULT_RATE_BAD_JSON: ${LLM_FAULT_RATE_BAD_JSON:-0}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      LOG_JSON: "1"
     healthcheck:
       test:
         - CMD
@@ -98,7 +103,7 @@ services:
       context: .
       target: runtime
     command: >-
-      uvicorn services.fake_payments.main:app --host 0.0.0.0 --port 8001
+      uvicorn services.fake_payments.main:app --host 0.0.0.0 --port 8001 --no-access-log
     ports:
       - "8001:8001"  # for Postman fault demos
     environment:
@@ -107,6 +112,7 @@ services:
       FAIL_BEFORE_COMMIT_RATE: ${PAYMENTS_FAIL_BEFORE_COMMIT_RATE:-0}
       FAIL_AFTER_COMMIT_RATE: ${PAYMENTS_FAIL_AFTER_COMMIT_RATE:-0}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      LOG_JSON: "1"
     volumes:
       - payments-data:/data
     healthcheck:
@@ -140,6 +146,27 @@ services:
     ports:
       - "3200:3200"
 
+  loki:
+    image: grafana/loki:3.2.1
+    command: ["-config.file=/etc/loki.yaml"]
+    volumes:
+      - ./observability/loki.yaml:/etc/loki.yaml:ro
+    tmpfs:
+      - /loki:mode=1777
+
+  # Reads every container's stdout via the Docker socket, ships to Loki.
+  alloy:
+    image: grafana/alloy:v1.4.3
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --server.http.listen-addr=0.0.0.0:12345  # debug UI, internal only
+    volumes:
+      - ./observability/alloy.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - loki
+
   grafana:
     image: grafana/grafana:11.3.1
     environment:
@@ -155,6 +182,7 @@ services:
     depends_on:
       - prometheus
       - tempo
+      - loki
 
   # Runs the Postman collection against the stack (FR11, D26):
   #   docker compose --profile postman run --rm newman

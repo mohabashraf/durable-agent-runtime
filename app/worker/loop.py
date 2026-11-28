@@ -44,6 +44,7 @@ from app.agent.policy import (
 )
 from app.agent.prompt import build_messages, tool_specs
 from app.config import Settings
+from app.logs import run_context
 from app.streaming import ReplyStream
 from app.telemetry import context_from, exemplar, tracer
 from app.worker import journal
@@ -101,7 +102,8 @@ class AgentLoop:
         ) as span:
             span.set_attribute("run.id", str(claim.run_id))
             span.set_attribute("run.epoch", claim.epoch)
-            await self._drive(claim, run)
+            with run_context(str(claim.run_id)):
+                await self._drive(claim, run)
 
     async def _drive(self, claim: Claim, run: RunContext) -> None:
         while True:
@@ -209,8 +211,17 @@ class AgentLoop:
             else:
                 outcome = "tool_call" if reply.tool_call else "text"
             span.set_attribute("llm.outcome", outcome)
+            took = time.perf_counter() - started
             metrics.LLM_DURATION.labels(outcome).observe(
-                time.perf_counter() - started, exemplar=exemplar()
+                took, exemplar=exemplar()
+            )
+            log.info(
+                "llm call",
+                extra={
+                    "step": seq,
+                    "outcome": outcome,
+                    "duration_ms": round(took * 1000, 2),
+                },
             )
         if reply is None:
             await self._fail(claim, run, newest)
@@ -294,6 +305,10 @@ class AgentLoop:
             outcome = "error" if "error" in output else "ok"
             span.set_attribute("tool.outcome", outcome)
             link = exemplar()
+            log.info(
+                "tool call",
+                extra={"tool": name, "step": seq, "outcome": outcome},
+            )
         metrics.TOOL_CALLS.labels(name, outcome).inc()
         metrics.TOOL_DURATION.labels(name).observe(
             time.perf_counter() - started, exemplar=link
@@ -352,6 +367,10 @@ class AgentLoop:
                 await _reserve(conn, claim, seq, step_input, arguments)
         if parked:
             metrics.REFUNDS.labels("parked").inc()
+            log.info(
+                "run parked for approval",
+                extra={"step": seq, "amount": decision.amount},
+            )
             _finished("waiting_approval", waited)
             await self._emit("end", claim.run_id, "waiting_approval")
             return False
@@ -524,6 +543,10 @@ class AgentLoop:
                 if not unseen:
                     took = await _end_run(conn, claim, "completed")
             span.set_attribute("run.completed", not unseen)
+            log.info(
+                "reply saved",
+                extra={"step": step.seq, "completed": not unseen},
+            )
         if not unseen:
             _finished("completed", took)
         await self._emit("done", claim.run_id, step.seq, message_id, text)
@@ -582,6 +605,7 @@ class AgentLoop:
             return False
         await journal.supersede_step(conn, claim.run_id, decided.seq)
         metrics.SUPERSEDED.inc()
+        log.info("decision superseded", extra={"step": decided.seq})
         tracer_span = trace.get_current_span()
         tracer_span.add_event("decision superseded", {"step": decided.seq})
         return True
@@ -687,6 +711,10 @@ async def _end_run(conn, claim, status: str) -> float:
 
 
 def _finished(status: str, seconds) -> None:
+    log.info(
+        "run finished",
+        extra={"status": status, "seconds": round(float(seconds), 3)},
+    )
     metrics.RUNS_FINISHED.labels(status).inc()
     metrics.RUN_DURATION.labels(status).observe(
         float(seconds), exemplar=exemplar()
@@ -695,6 +723,14 @@ def _finished(status: str, seconds) -> None:
 
 def _paid(span, outcome: str, started: float) -> None:
     span.set_attribute("payment.outcome", outcome)
+    log.info(
+        "payment",
+        extra={
+            "outcome": outcome,
+            "idempotency_key": span.attributes["payment.idempotency_key"],
+            "amount": span.attributes["payment.amount"],
+        },
+    )
     metrics.PAYMENT_DURATION.labels(outcome).observe(
         time.perf_counter() - started, exemplar=exemplar()
     )
@@ -712,6 +748,14 @@ def _evaluate(tool, raw_arguments, tenant, facts):
             span.set_attribute("policy.decision", "needs_approval")
         else:
             span.set_attribute("policy.decision", "allowed")
+        log.info(
+            "policy decision",
+            extra={
+                "tool": tool,
+                "decision": span.attributes["policy.decision"],
+                "reason": span.attributes.get("policy.reason"),
+            },
+        )
         return decision
 
 

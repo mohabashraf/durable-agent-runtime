@@ -23,6 +23,7 @@ class Settings:
     otel_endpoint: str = ""  # OTLP/HTTP base URL; empty = no export
     seed_demo_data: bool = False  # demo tenant and orders (FR11)
     metrics_port: int = 0  # worker /metrics port; 0 = not served
+    log_json: bool = False  # JSON logs on stdout for Loki (D25)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -60,6 +61,7 @@ class Settings:
             seed_demo_data=env.get("SEED_DEMO_DATA", "").lower()
             in ("1", "true", "yes"),
             metrics_port=_int(env, "METRICS_PORT", defaults.metrics_port),
+            log_json=env.get("LOG_JSON", "").lower() in ("1", "true", "yes"),
         )
         settings._validate()
         return settings

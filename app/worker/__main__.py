@@ -17,6 +17,7 @@ from app import db
 from app.agent.llm_client import LLMClient
 from app.agent.payments_client import PaymentsClient
 from app.config import Settings
+from app.logs import configure_logging
 from app.streaming import ReplyStream
 from app.telemetry import setup_tracing
 from app.worker.loop import AgentLoop
@@ -36,6 +37,8 @@ async def serve(
         base_url=settings.payments_url, timeout=10.0
     )
     setup_tracing("worker", settings.otel_endpoint)
+    if settings.log_json:
+        configure_logging("worker")
     if settings.metrics_port:
         start_http_server(settings.metrics_port)  # scraped by Prometheus
     pool = await db.create_pool(settings.database_url)
@@ -58,13 +61,15 @@ async def serve(
 
 
 def main() -> None:  # pragma: no cover - process wiring, see serve()
-    logging.basicConfig(level=logging.INFO)
+    settings = Settings.from_env()
+    if not settings.log_json:  # JSON logs are set up in serve()
+        logging.basicConfig(level=logging.INFO)
 
     async def run() -> None:
         stop = asyncio.Event()
         for sig in (signal.SIGTERM, signal.SIGINT):
             asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-        await serve(Settings.from_env(), stop)
+        await serve(settings, stop)
 
     asyncio.run(run())
 
