@@ -194,7 +194,6 @@ CREATE TABLE run_steps (                               -- the journal (D10)
     input           jsonb NOT NULL,
     output          jsonb,
     seen_up_to      bigint,           -- newest message seq the LLM saw (A11)
-    attempts        int NOT NULL DEFAULT 0,
     created_at      timestamptz NOT NULL DEFAULT now(),
     completed_at    timestamptz,
     PRIMARY KEY (run_id, seq)
@@ -375,7 +374,7 @@ sequenceDiagram
 
 ### LLM calls
 - httpx with a 30 s timeout. 429s honour `Retry-After`; other failures use exponential backoff with full jitter (0.5 s, 1 s, 2 s).
-- Up to 3 attempts per LLM step (A8), counted in `run_steps.attempts`, so a crash mid-retry doesn't reset the count.
+- Up to 3 attempts per LLM call (A8), retried inside the LLM client. *Drift corrected 2026-11-29:* the first draft said the count was persisted in `run_steps.attempts`. It isn't, and the unused column was removed. A crash mid-retry gives the resumed step a fresh 3 attempts. That's acceptable because LLM calls have no side effects; persisting the count is a possible refinement.
 - Invalid tool JSON counts as a failed attempt and is sent back to the model with the parse error (A12).
 
 ### Approval resume (FR4, D23)

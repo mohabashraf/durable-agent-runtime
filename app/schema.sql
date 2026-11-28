@@ -64,7 +64,6 @@ CREATE TABLE IF NOT EXISTS run_steps (
     input           jsonb NOT NULL,
     output          jsonb,
     seen_up_to      bigint,                         -- A11 guard
-    attempts        int NOT NULL DEFAULT 0,
     created_at      timestamptz NOT NULL DEFAULT now(),
     completed_at    timestamptz,
     PRIMARY KEY (run_id, seq)
