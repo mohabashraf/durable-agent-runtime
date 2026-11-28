@@ -1,0 +1,131 @@
+"""Provisioned observability config matches the code (FR10, D25)."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+from prometheus_client import Counter, Gauge, Histogram
+
+from app import metrics as app_metrics
+from services import observability as fake_metrics
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[2]
+OBS = ROOT / "observability"
+DASHBOARD = OBS / "grafana" / "dashboards" / "agent-runtime.json"
+PROMQL_FUNCTIONS = {"histogram_quantile", "label_replace", "count_over_time"}
+
+
+def defined_series() -> set[str]:
+    """Every series name the code can expose."""
+    names = set()
+    for module in (app_metrics, fake_metrics):
+        for value in vars(module).values():
+            if isinstance(value, Counter):
+                names.add(f"{value._name}_total")
+            elif isinstance(value, Histogram):
+                names |= {
+                    f"{value._name}_{s}" for s in ("bucket", "count", "sum")
+                }
+            elif isinstance(value, Gauge):
+                names.add(value._name)
+    return names
+
+
+def panels() -> list[dict]:
+    return [
+        p
+        for p in json.loads(DASHBOARD.read_text())["panels"]
+        if p["type"] != "row"
+    ]
+
+
+def test_dashboard_only_queries_metrics_the_code_defines():
+    known = defined_series()
+    for panel in panels():
+        for target in panel["targets"]:
+            if "expr" not in target:
+                continue
+            used = {
+                token
+                for token in re.findall(r"[a-z_][a-z0-9_]*", target["expr"])
+                if "_" in token and token not in PROMQL_FUNCTIONS
+            }
+            assert used, f"{panel['title']}: no metric in {target['expr']}"
+            assert used <= known, f"{panel['title']}: unknown {used - known}"
+
+
+def test_every_panel_has_a_title_description_and_known_datasource():
+    datasources = yaml.safe_load(
+        (OBS / "grafana/provisioning/datasources/datasources.yml").read_text()
+    )["datasources"]
+    uids = {d["uid"] for d in datasources}
+    assert uids == {"prometheus", "tempo"}
+    for panel in panels():
+        assert panel["title"]
+        assert panel.get("description"), panel["title"]
+        assert panel["datasource"]["uid"] in uids
+
+
+def test_dashboard_covers_the_flow_end_to_end():
+    titles = " ".join(p["title"].lower() for p in panels())
+    for topic in (
+        "run duration",
+        "first token",
+        "llm",
+        "payment",
+        "refund",
+        "approval",
+        "resumed",
+        "superseded",
+        "fault",
+        "traces",
+    ):
+        assert topic in titles, topic
+    trace_panels = [p for p in panels() if p["datasource"]["uid"] == "tempo"]
+    assert trace_panels and "run" in trace_panels[0]["targets"][0]["query"]
+
+
+def test_prometheus_scrapes_every_service_and_finds_all_workers():
+    config = yaml.safe_load((OBS / "prometheus.yml").read_text())
+    jobs = {job["job_name"]: job for job in config["scrape_configs"]}
+    assert set(jobs) >= {"api", "worker", "fake-llm", "fake-payments"}
+    [discovery] = jobs["worker"]["dns_sd_configs"]
+    assert discovery["names"] == ["worker"] and discovery["port"] == 9100
+
+
+def test_compose_wires_tracing_metrics_and_seed_data():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    services = compose["services"]
+    for name in ("api", "worker", "fake-llm", "fake-payments"):
+        env = services[name]["environment"]
+        assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://tempo:4318", name
+    assert services["worker"]["environment"]["METRICS_PORT"] == "9100"
+    assert services["api"]["environment"]["SEED_DEMO_DATA"] == "1"
+    images = {
+        s: services[s]["image"] for s in ("prometheus", "grafana", "tempo")
+    }
+    assert images == {
+        "prometheus": "prom/prometheus:v2.55.1",
+        "grafana": "grafana/grafana:11.3.1",
+        "tempo": "grafana/tempo:2.6.1",
+    }
+
+
+def test_gauges_shared_by_every_process_are_scoped_to_their_owner():
+    # All processes import the same metrics module, so an api-only gauge
+    # is also exported (as 0) by every worker. Queries must pick the
+    # process that owns it, or a stat shows several conflicting values.
+    owners = {
+        "approvals_pending": 'job="api"',
+        "runs_by_status": 'job="api"',
+        "worker_active_runs": 'job="worker"',
+    }
+    for panel in panels():
+        for target in panel["targets"]:
+            for gauge, selector in owners.items():
+                if gauge in target.get("expr", ""):
+                    assert selector in target["expr"], (panel["title"], gauge)

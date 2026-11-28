@@ -1,0 +1,21 @@
+# Scrapes every service every 5 s (FR10, D25). Workers are found by DNS:
+# the compose service name "worker" resolves to all replicas.
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: api
+    static_configs:
+      - targets: ["api:8000"]
+  - job_name: worker
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9100
+        refresh_interval: 5s
+  - job_name: fake-llm
+    static_configs:
+      - targets: ["fake-llm:8002"]
+  - job_name: fake-payments
+    static_configs:
+      - targets: ["fake-payments:8001"]

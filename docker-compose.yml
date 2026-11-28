@@ -26,6 +26,8 @@ services:
     environment:
       DATABASE_URL: postgresql://agent:agent@postgres:5432/agent
       REDIS_URL: redis://redis:6379/0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      SEED_DEMO_DATA: "1"
     ports:
       - "8000:8000"
     depends_on:
@@ -50,6 +52,8 @@ services:
       LLM_URL: http://fake-llm:8002
       PAYMENTS_URL: http://fake-payments:8001
       CRASH_AFTER_TOOL_CALL: ${CRASH_AFTER_TOOL_CALL:-0}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      METRICS_PORT: "9100"
     depends_on:
       postgres:
         condition: service_healthy
@@ -68,6 +72,8 @@ services:
       target: runtime
     command: >-
       uvicorn services.fake_llm.main:app --host 0.0.0.0 --port 8002
+    ports:
+      - "8002:8002"  # for Postman fault demos
     environment:
       TOKEN_DELAY_MS: ${LLM_TOKEN_DELAY_MS:-20}
       EXTRA_LOOKUP_RATE: ${LLM_EXTRA_LOOKUP_RATE:-0.1}
@@ -75,6 +81,7 @@ services:
       FAULT_RATE_TIMEOUT: ${LLM_FAULT_RATE_TIMEOUT:-0}
       FAULT_RATE_SLOW: ${LLM_FAULT_RATE_SLOW:-0}
       FAULT_RATE_BAD_JSON: ${LLM_FAULT_RATE_BAD_JSON:-0}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
     healthcheck:
       test:
         - CMD
@@ -92,11 +99,14 @@ services:
       target: runtime
     command: >-
       uvicorn services.fake_payments.main:app --host 0.0.0.0 --port 8001
+    ports:
+      - "8001:8001"  # for Postman fault demos
     environment:
       PAYMENTS_DB_PATH: /data/payments.db
       LATENCY_MS: ${PAYMENTS_LATENCY_MS:-0}
       FAIL_BEFORE_COMMIT_RATE: ${PAYMENTS_FAIL_BEFORE_COMMIT_RATE:-0}
       FAIL_AFTER_COMMIT_RATE: ${PAYMENTS_FAIL_AFTER_COMMIT_RATE:-0}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
     volumes:
       - payments-data:/data
     healthcheck:
@@ -108,6 +118,40 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # --- Observability (FR10, D25): Grafana at http://localhost:3000 -------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+    tmpfs:
+      - /var/tempo:mode=1777
+    ports:
+      - "3200:3200"
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/agent-runtime.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - tempo
 
   # Tests and lint run here, never on the host:
   #   docker compose run --rm tests
