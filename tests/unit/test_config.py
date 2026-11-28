@@ -14,6 +14,7 @@ def test_defaults_match_the_architecture():
     assert settings.max_steps == 10
     assert settings.llm_max_attempts == 3
     assert settings.crash_after_tool_call == 0.0
+    assert settings.poll_interval_ms == 200
 
 
 def test_environment_overrides_defaults():
@@ -25,6 +26,7 @@ def test_environment_overrides_defaults():
             "HEARTBEAT_SECONDS": "10",
             "WORKER_SLOTS": "7",
             "CRASH_AFTER_TOOL_CALL": "0.25",
+            "POLL_INTERVAL_MS": "50",
         }
     )
 
@@ -34,6 +36,7 @@ def test_environment_overrides_defaults():
     assert settings.heartbeat_seconds == 10
     assert settings.worker_slots == 7
     assert settings.crash_after_tool_call == 0.25
+    assert settings.poll_interval_ms == 50
 
 
 def test_non_integer_value_names_the_variable():
@@ -58,7 +61,8 @@ def test_crash_probability_must_be_between_zero_and_one(value):
 
 
 @pytest.mark.parametrize(
-    "name", ["WORKER_SLOTS", "MAX_STEPS", "LLM_MAX_ATTEMPTS"]
+    "name",
+    ["WORKER_SLOTS", "MAX_STEPS", "LLM_MAX_ATTEMPTS", "POLL_INTERVAL_MS"],
 )
 def test_counts_must_be_positive(name):
     with pytest.raises(ValueError, match=name):

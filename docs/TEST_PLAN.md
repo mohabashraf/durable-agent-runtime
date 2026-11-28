@@ -29,15 +29,15 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [ ] T09 `e2e` A text-only LLM answer completes the run with exactly one assistant message
 - [ ] T10 `e2e` Tool call, then tool result, then LLM again, then reply
 - [ ] T11 `unit` The 10-step cap fails the run with the canned reply (A8, D6)
-- [ ] T12 `integration` Two workers polling concurrently never claim the same run (D9)
-- [ ] T13 `integration` A worker claims only up to its free slots (D14 back-pressure)
+- [x] T12 `integration` Two workers polling concurrently never claim the same run (D9)
+- [x] T13 `integration` A worker claims only up to its free slots (D14 back-pressure)
 
 ### FR3 — Crash safety
 - [ ] T14 `integration` Resume replays completed steps from recorded output; the LLM is not called again for them (D10)
 - [ ] T15 `integration` A `started` side-effecting step is retried with the same idempotency key (D3)
 - [ ] T16 `e2e` Crash after the payment commits, before recording: exactly one ledger row (D16)
-- [ ] T17 `integration` An expired lease is reclaimed by another worker and the epoch increments (D11)
-- [ ] T18 `integration` A zombie worker's write with a stale epoch is rejected (D11)
+- [x] T17 `integration` An expired lease is reclaimed by another worker and the epoch increments (D11)
+- [x] T18 `integration` A zombie worker's write with a stale epoch is rejected (D11)
 - [ ] T19 `integration` A `started` read-only step is simply re-run (A5)
 
 ### FR4 — Human approval
@@ -96,7 +96,7 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [ ] T50 `unit` LLM 429s back off with jitter and honour `Retry-After`; 3 failures fail the run with the canned reply
 - [x] T51 `unit` Money is integer minor units; float amounts are rejected (A10)
 - [ ] T52 `unit` The canned failure reply stays neutral when a refund already happened (D6)
-- [ ] T53 `integration` One heartbeat query renews the leases of all of a worker's runs (D14)
+- [x] T53 `integration` One heartbeat query renews the leases of all of a worker's runs (D14)
 
 ### Race conditions (D18–D20)
 - [x] T54 `integration` Concurrent message inserts on one conversation get gap-free `seq` values visible in order; the A11 guard never misses a late-committing message (D18)

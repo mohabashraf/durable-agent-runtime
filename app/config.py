@@ -15,6 +15,7 @@ class Settings:
     max_steps: int = 10
     llm_max_attempts: int = 3
     crash_after_tool_call: float = 0.0
+    poll_interval_ms: int = 200  # how often an idle worker looks for runs
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -35,6 +36,9 @@ class Settings:
             crash_after_tool_call=_float(
                 env, "CRASH_AFTER_TOOL_CALL", defaults.crash_after_tool_call
             ),
+            poll_interval_ms=_int(
+                env, "POLL_INTERVAL_MS", defaults.poll_interval_ms
+            ),
         )
         settings._validate()
         return settings
@@ -48,6 +52,7 @@ class Settings:
             ("WORKER_SLOTS", self.worker_slots),
             ("MAX_STEPS", self.max_steps),
             ("LLM_MAX_ATTEMPTS", self.llm_max_attempts),
+            ("POLL_INTERVAL_MS", self.poll_interval_ms),
         ):
             if value < 1:
                 raise ValueError(f"{name} must be at least 1")

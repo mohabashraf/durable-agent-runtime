@@ -289,6 +289,14 @@ No row means another worker took over, so the transaction aborts with `LeaseLost
 
 **Timings:** a 15 s lease and a 5 s heartbeat tolerate two missed beats. A dead worker's runs resume after about 15–20 s.
 
+**Implementation** (`app/worker/lease.py`, `app/worker/main.py`):
+- `claim_runs` runs the statement above, returning `Claim(run_id, epoch, conversation_id)` oldest first. A limit of 0 (no free slots) skips the query.
+- `heartbeat` matches `(id, lease_epoch)` pairs **and** `lease_owner` **and** `status = 'running'`. A run that was taken over, or parked for approval, is reported as lost rather than silently renewed.
+- `fenced()` also requires `status = 'running'` and keeps the run row locked until commit. While a fenced transaction is open, other workers' claims skip the row, so no takeover can land between the check and the write.
+- `Worker` claims only into free slots, renews all leases with one query (the first beat runs immediately, then every `HEARTBEAT_SECONDS`), polls every `POLL_INTERVAL_MS` when idle, and cancels a run's task as soon as its lease is reported lost.
+- **If a driver raises, the run is left as-is.** No status change and no retry from the same process: its lease expires and another worker resumes it from the journal, the same path as a real crash. A worker that can't reach Postgres simply dies, and the container restarts. There's no in-process retry loop to get wrong.
+- Nine deliberate bugs (no row locks, blocking instead of skipping, no epoch bump, stealing live leases, fence ignoring the epoch, fence not locking, heartbeat renewing foreign leases, lost lease not cancelled, slots ignored) were each caught by a test. The concurrent claim test catches the no-lock bug 5 out of 5 times.
+
 ## 4. The worker loop
 
 ```python
@@ -541,6 +549,7 @@ Mutation-checked: dropping either lock, computing `seq` as `MAX(seq)+1`, ignorin
 | --- | --- | --- |
 | `DATABASE_URL`, `REDIS_URL` | compose values | api, worker |
 | `WORKER_SLOTS` | 50 | worker |
+| `POLL_INTERVAL_MS` | 200 | worker |
 | `LEASE_SECONDS` / `HEARTBEAT_SECONDS` | 15 / 5 | worker |
 | `MAX_STEPS` / `LLM_MAX_ATTEMPTS` | 10 / 3 | worker |
 | `CRASH_AFTER_TOOL_CALL` | 0 | worker (D16, tests only) |
