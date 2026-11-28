@@ -299,6 +299,17 @@ The common pattern: when two things can happen at the same moment, make them tak
   - Hand-written spans keep the trace shaped like the design (LLM call, policy, tool, payment, reply), not like the libraries.
 - **Pinned images:** `prom/prometheus:v2.55.1`, `grafana/grafana:11.3.1`, `grafana/tempo:2.6.1`.
 - **Exemplars (added 2026-11-29).** Latency histograms record the current trace id as an exemplar. `/metrics` sends OpenMetrics when the scraper asks for it (Prometheus does), because only that format carries exemplars. Prometheus runs with `--enable-feature=exemplar-storage`, and Grafana's Prometheus data source maps `trace_id` to Tempo. A dot on a latency graph opens the trace behind it.
+- **Logs (added 2026-11-29).**
+  - Each process writes one-line JSON to stdout (`app/logs.py`, switched on by `LOG_JSON=1`). The formatter adds `trace_id` and `span_id` from the current span, and `run_id` from a context variable the loop sets.
+  - Grafana Alloy (`grafana/alloy:v1.4.3`) tails container stdout through the Docker socket and labels lines by compose service. Loki (`grafana/loki:3.2.1`, tmpfs) stores them.
+  - In Grafana, a log line's `trace_id` links to Tempo, and a span links to its trace's logs.
+  - Uvicorn's access log is off; the API's structured `request` line replaces it.
+- **Found on the live stack and fixed (each now has a test):**
+  - **Workers' logs were missing.** Alloy's Docker discovery refreshes every 1 minute by default, and workers start after Alloy, so they were unseen. It now refreshes every 5 s.
+  - **Grafana's trace search failed while Tempo itself answered.** Grafana 11 streams TraceQL searches, so Tempo needs `stream_over_http_enabled: true`.
+  - **Rate panels read 0 after a restart.** A labelled counter only appears on first use, so Prometheus sees it start at, say, 4 and `rate()`/`increase()` count nothing (same cause as the earlier `NaN` p95). Every known label combination is now created at 0 at start-up.
+  - **Noise.** The worker printed every event twice (an extra plain `basicConfig` handler), and httpx logged every request. Plain logging is only set up without `LOG_JSON`, and httpx is quieted to warnings.
+- **Verified in the browser:** the dashboard panels, the exemplar dots, the trace table, an 18-span trace waterfall, and the span-to-logs split view showing 24 lines for one run.
 - **Rejected:**
   - Metrics only: can't show one flow end to end.
   - Auto-instrumentation: noisy spans and hidden magic to explain in a live session.

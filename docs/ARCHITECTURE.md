@@ -600,6 +600,7 @@ Mutation-checked: dropping either lock, computing `seq` as `MAX(seq)+1`, ignorin
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty (compose: `http://tempo:4318`) | all services |
 | `METRICS_PORT` | 0 (compose: 9100) | worker |
 | `SEED_DEMO_DATA` | off (compose: `1`) | api |
+| `LOG_JSON` | off (compose: `1`) | all services |
 | `LEASE_SECONDS` / `HEARTBEAT_SECONDS` | 15 / 5 | worker |
 | `MAX_STEPS` / `LLM_MAX_ATTEMPTS` | 10 / 3 | worker |
 | `CRASH_AFTER_TOOL_CALL` | 0 | worker (D16, tests only) |
@@ -630,7 +631,7 @@ services/
   fake_llm/            main.py, rules.py, faults.py
   fake_payments/       main.py, store.py
 chaos/                 FR6 chaos test (python -m chaos)
-observability/         Prometheus, Tempo, Grafana provisioning + dashboard
+observability/         Prometheus, Tempo, Loki, Alloy, Grafana provisioning + dashboard
 postman/               collection builder, collection, environments
   scenario.py  docker.py  runner.py  audit.py
 tests/
@@ -690,6 +691,12 @@ The API stores the W3C context of the request that creates a run. Every worker t
 - fakes: `fake_requests_total`, `faults_injected_total{service,fault}`.
 
 **Grafana** opens on "Agent runtime": traffic and queue, end-to-end latency (run p50/p95/p99, time to first token, API p95), LLM, tools/payments/refunds, crash safety, and a table of recent run traces. Gauges shared by every process are queried with `job="api"` or `job="worker"`. Run-duration percentiles need two scrapes of a series, so they fill in once some traffic has run (the Postman runner or the chaos test).
+
+**Exemplars.** Latency histograms carry the trace id of the sample. Prometheus stores them (`--enable-feature=exemplar-storage`), and the dots on Grafana's latency panels open the trace.
+
+**Logs (Loki).** One JSON line per event, with `service`, `message`, `trace_id`, `span_id`, `run_id` and event fields. Alloy ships container stdout to Loki. The events, in order: api `request`, `message received`, `approval decided`; worker `run claimed`, `llm call`, `policy decision`, `tool call`, `payment`, `run parked for approval`, `decision superseded`, `reply saved`, `run finished`; fakes `llm request`, `payment request`. The dashboard's last panel shows them. A line's `TraceID` opens the trace, and a span's log icon opens that trace's lines.
+
+**Known label combinations start at 0**, so `rate()` and `increase()` count from the first event even right after a restart.
 
 **Postman.** `postman/build.py` generates the collection: 11 folders, 60 requests, 74 assertions, one folder per PRD area, each request naming its case. Refund folders create fresh orders via the demo-only `POST /demo/orders`.
 
