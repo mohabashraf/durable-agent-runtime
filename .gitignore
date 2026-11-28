@@ -1,0 +1,15 @@
+# Assignment brief from Hams (keep out of the repo)
+*.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Env and local settings
+.env
+.claude/settings.local.json
+
+# OS
+.DS_Store
