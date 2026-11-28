@@ -120,3 +120,18 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T55 `integration` Two runs refunding the same order concurrently: only the amount actually remaining is reserved; the second is rejected by policy (D19)
 - [x] T56 `integration` A permanently failed refund releases its reservation, so the amount becomes refundable again (D19)
 - [x] T57 `integration` A message inserted concurrently with run completion is always answered, either by another turn or by a new run (D20). *The race is forced: the message's transaction stays open until Postgres reports the worker waiting on the lock.*
+
+### FR10 — Observability (D25)
+- [ ] T79 `integration` The api serves `/metrics` with request counters and latency histograms by route, plus runs-by-status and pending-approval gauges read from Postgres
+- [ ] T80 `integration` Submitting a message returns a trace id; the new run stores that trace context; an incoming `traceparent` is honoured
+- [ ] T81 `integration` A driven run produces one trace: a `run` span parented by the API's span, with child spans for each LLM call, policy decision, tool call, payment and saved reply
+- [ ] T82 `integration` A run resumed by another worker after a crash continues the same trace id
+- [ ] T83 `integration` LLM and payment requests carry `traceparent`; the fake services open server spans in the same trace
+- [ ] T84 `integration` Worker metrics move as runs execute: claims, resumes, finished runs by status, end-to-end run latency, time to first token, LLM latency and retries, tool and payment outcomes, refunds by outcome, supersedes, leases lost
+- [ ] T85 `integration` The fake services serve `/metrics`, including faults injected by kind
+- [ ] T86 `integration` `SEED_DEMO_DATA=1` seeds the demo tenant and orders idempotently
+- [ ] T87 `e2e` On the running stack, Prometheus scrapes every target (all three workers), and a refund's trace in Tempo has spans from the api, a worker, fake-llm and fake-payments
+
+### FR11 — Postman collection (D26)
+- [ ] T88 `unit` The collection is valid; every folder and request has a description naming its case, and every request has assertions
+- [ ] T89 `e2e` Newman runs the whole collection green against the stack, in Docker

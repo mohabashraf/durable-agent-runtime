@@ -28,6 +28,8 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D22 | Everything runs in Docker (Colima locally); images pinned | Accepted | 2026-11-28 |
 | D23 | An approval waives only the threshold; policy and checkpoint 2 run again on resume | Accepted | 2026-11-29 |
 | D24 | Chaos test kills workers via the Docker API from a container, in a storm window, then audits the records | Accepted | 2026-11-29 |
+| D25 | Prometheus + OpenTelemetry traces in Tempo, viewed in Grafana; trace context stored on the run | Accepted | 2026-11-29 |
+| D26 | Postman collection mirrors the test plan, verified with Newman in Docker | Accepted | 2026-11-29 |
 
 ---
 
@@ -278,3 +280,32 @@ The common pattern: when two things can happen at the same moment, make them tak
   - A host-side shell script running `docker kill`: violates D22.
   - Random kills only: they rarely hit the payment window (that's D16's failpoint).
   - Trusting the runtime's own view of what was paid: the audit compares against the provider's ledger.
+
+---
+
+## Observability and demo
+
+### D25 — Prometheus metrics plus OpenTelemetry traces in Tempo, viewed in Grafana; trace context stored on the run (Accepted 2026-11-29)
+- **Rule:**
+  - Metrics come from `prometheus_client`. The api, fake-llm and fake-payments serve `/metrics`; each worker serves port 9100, found by Prometheus through DNS service discovery on the `worker` service name.
+  - Traces use the OpenTelemetry SDK with **hand-written spans** (no auto-instrumentation), exported over OTLP/HTTP to Tempo.
+  - The API stores the W3C trace context of the request that created a run in `runs.trace_context`. Whichever worker claims the run continues that trace, so one trace shows the whole run, takeovers included.
+  - Outgoing calls to the LLM and to payments carry `traceparent`, and the fake services open server spans, so the provider side is in the trace too.
+- **Why:**
+  - Metrics answer "how is the system doing" (rates, percentiles, queue depth, errors).
+  - Traces answer "what happened to *this* conversation, and where did the time go".
+  - Storing the context on the run is the only way to join API and worker work across a queue and across crashes.
+  - Hand-written spans keep the trace shaped like the design (LLM call, policy, tool, payment, reply), not like the libraries.
+- **Pinned images:** `prom/prometheus:v2.55.1`, `grafana/grafana:11.3.1`, `grafana/tempo:2.6.1`.
+- **Rejected:**
+  - Metrics only: can't show one flow end to end.
+  - Auto-instrumentation: noisy spans and hidden magic to explain in a live session.
+  - An OpenTelemetry Collector: one more container with no benefit at this size; services export to Tempo directly.
+
+### D26 — The Postman collection mirrors the test plan and is verified with Newman in Docker (Accepted 2026-11-29)
+- **Rule:**
+  - `postman/` holds the collection and two environments: `localhost` for Postman on the host, `docker` for Newman inside the compose network.
+  - Folders follow the PRD areas. Each request names its case, the expected outcome, and where to look in Grafana.
+  - Polling uses `setNextRequest` with an attempt limit.
+  - `docker compose --profile postman run --rm newman` runs it against the stack. The collection is also published to the author's Postman workspace.
+- **Why:** it makes every behaviour demonstrable by hand during the live session, and Newman keeps it from silently rotting.
