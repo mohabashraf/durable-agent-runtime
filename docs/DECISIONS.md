@@ -12,6 +12,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D6 | Failed runs send a neutral canned reply | Accepted | 2026-11-28 |
 | D7 | PEP 8 enforced with ruff, 79-character lines | Accepted | 2026-11-28 |
 | D8 | Public repo; assignment brief not committed | Accepted | 2026-11-28 |
+| D17 | TDD, PRD-traced test plan, ≥ 90% coverage | Accepted | 2026-11-28 |
 | D9 | Postgres is the source of truth and the queue | Proposed | — |
 | D10 | Run state is an append-only step journal | Proposed | — |
 | D11 | Leases with heartbeats and a fencing epoch | Proposed | — |
@@ -69,6 +70,17 @@ Every decision that shapes the build, with its status, reason, and the alternati
 
 ### D8 — Public repo; the assignment brief is not committed
 - **Why:** Hams needs a link. The PDF is Hams' document, so `.gitignore` excludes `*.pdf`. The repo name avoids the company name.
+
+### D17 — TDD, PRD-traced test plan, ≥ 90% coverage
+- **Rule:**
+  - Test first (red, green, refactor).
+  - Every PRD requirement and assumption maps to numbered cases in [TEST_PLAN.md](TEST_PLAN.md).
+  - Line and branch coverage of at least 90% is enforced by pytest-cov.
+  - Four test levels: unit, integration (real Postgres and Redis), e2e (full stack), chaos.
+- **Why:** The claims that matter most, such as "never refunds twice" and "a zombie worker can't write", are about failure paths, which coverage alone doesn't prove. The matrix makes each case explicit and reviewable. TDD keeps every line justified by a test.
+- **Rejected:**
+  - Coverage % as the only target: it counts lines, not cases.
+  - Mocking the database for concurrency tests: `SKIP LOCKED` and fencing only mean something against real Postgres.
 
 ---
 

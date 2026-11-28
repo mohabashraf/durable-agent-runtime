@@ -24,6 +24,15 @@ Python 3.12, FastAPI, asyncpg (Postgres), redis-py asyncio (Redis Streams), http
 6. **Policy in code, not prompts.** Refund checks (order looked up in this run, same tenant, amount ≤ remaining, approval above the tenant limit) live in deterministic code.
 7. **The persisted reply is exactly-once** (same transaction as the step completing). Streamed tokens are best-effort, with a `reset` event after a crash.
 
+## Testing: TDD, non-negotiable
+
+- **Red, green, refactor.** Write the failing test first, run it and watch it fail for the right reason, then write the least code that passes, then refactor. No production code without a test that needed it.
+- **The PRD drives the tests.** Every case lives in `docs/TEST_PLAN.md` with an ID (T01…). Name tests after the case (`test_t18_zombie_write_with_stale_epoch_is_rejected`). Tick the case in the same commit that makes it pass. A new requirement or edge case gets a new T-row first.
+- **Coverage ≥ 90% line + branch**, enforced by `pytest --cov` (`fail_under` in `pyproject.toml`). Coverage is a floor. The matrix is the real definition of done.
+- **Never mock Postgres or Redis** for claiming, leases, fencing, journal or streams. Test them against the real services from docker compose. Mock only at true external boundaries (fake LLM and fake payments HTTP) in unit tests.
+- **Test the failure paths deliberately**: crashes between steps, stale epochs, 429s, timeouts, invalid JSON, boundaries (refund exactly at the limit). The happy path is the easy part.
+- Tests are deterministic: seed randomness and inject clocks. No `sleep`-based assertions; poll with a timeout.
+
 ## Conventions
 
 - **Follow PEP 8.** It's enforced by ruff (config in `pyproject.toml`): 79-character lines, snake_case functions and variables, CapWords classes, UPPER_CASE constants, and imports grouped stdlib / third-party / local. Run `ruff check --fix . && ruff format .` before every commit. CI fails on violations.
