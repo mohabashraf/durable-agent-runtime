@@ -131,6 +131,7 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T85 `integration` The fake services serve `/metrics`, including faults injected by kind
 - [x] T86 `integration` `SEED_DEMO_DATA=1` seeds the demo tenant and orders idempotently
 - [x] T87 `e2e` On the running stack, Prometheus scrapes every target (all three workers), and a refund's trace in Tempo has spans from the api, a worker, fake-llm and fake-payments. *Verified 2026-11-29: 6 targets up; 14 spans across 4 services.*
+- [x] T91 `integration` Latency histograms (HTTP, run duration, LLM, payment) carry the trace id as an exemplar in OpenMetrics; plain-text scrapes are unchanged; Prometheus stores exemplars and Grafana links them to Tempo. *Verified live: a 0.433 s run-duration exemplar opened a 4-service trace.*
 
 ### FR11 — Postman collection (D26)
 - [x] T88 `unit` The collection is valid; every folder and request has a description naming its case, and every request has assertions

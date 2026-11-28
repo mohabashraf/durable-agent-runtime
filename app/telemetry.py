@@ -50,3 +50,11 @@ def context_from(carrier: dict | None) -> Context:
 def trace_id(span=None) -> str:
     span = span or trace.get_current_span()
     return format(span.get_span_context().trace_id, "032x")
+
+
+def exemplar() -> dict | None:
+    """Link a metric sample to the current trace (Grafana exemplars)."""
+    context = trace.get_current_span().get_span_context()
+    if not context.is_valid:
+        return None
+    return {"trace_id": format(context.trace_id, "032x")}

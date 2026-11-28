@@ -45,7 +45,7 @@ from app.agent.policy import (
 from app.agent.prompt import build_messages, tool_specs
 from app.config import Settings
 from app.streaming import ReplyStream
-from app.telemetry import context_from, tracer
+from app.telemetry import context_from, exemplar, tracer
 from app.worker import journal
 from app.worker.journal import Step
 from app.worker.lease import Claim, fenced
@@ -178,7 +178,9 @@ class AgentLoop:
         async def on_token(text: str) -> None:
             if not first_token:
                 first_token.append(True)
-                metrics.LLM_TTFT.observe(time.perf_counter() - started)
+                metrics.LLM_TTFT.observe(
+                    time.perf_counter() - started, exemplar=exemplar()
+                )
             if state["reset_first"]:
                 await self._emit("reset", claim.run_id, seq)
                 state["reset_first"] = False
@@ -208,7 +210,7 @@ class AgentLoop:
                 outcome = "tool_call" if reply.tool_call else "text"
             span.set_attribute("llm.outcome", outcome)
             metrics.LLM_DURATION.labels(outcome).observe(
-                time.perf_counter() - started
+                time.perf_counter() - started, exemplar=exemplar()
             )
         if reply is None:
             await self._fail(claim, run, newest)
@@ -291,9 +293,10 @@ class AgentLoop:
                 )
             outcome = "error" if "error" in output else "ok"
             span.set_attribute("tool.outcome", outcome)
+            link = exemplar()
         metrics.TOOL_CALLS.labels(name, outcome).inc()
         metrics.TOOL_DURATION.labels(name).observe(
-            time.perf_counter() - started
+            time.perf_counter() - started, exemplar=link
         )
         return output
 
@@ -685,13 +688,15 @@ async def _end_run(conn, claim, status: str) -> float:
 
 def _finished(status: str, seconds) -> None:
     metrics.RUNS_FINISHED.labels(status).inc()
-    metrics.RUN_DURATION.labels(status).observe(float(seconds))
+    metrics.RUN_DURATION.labels(status).observe(
+        float(seconds), exemplar=exemplar()
+    )
 
 
 def _paid(span, outcome: str, started: float) -> None:
     span.set_attribute("payment.outcome", outcome)
     metrics.PAYMENT_DURATION.labels(outcome).observe(
-        time.perf_counter() - started
+        time.perf_counter() - started, exemplar=exemplar()
     )
 
 

@@ -180,17 +180,20 @@
         {
           "refId": "A",
           "expr": "histogram_quantile(0.5, sum by (le) (rate(run_duration_seconds_bucket{status=\"completed\"}[5m])))",
-          "legendFormat": "p50"
+          "legendFormat": "p50",
+          "exemplar": true
         },
         {
           "refId": "B",
           "expr": "histogram_quantile(0.95, sum by (le) (rate(run_duration_seconds_bucket{status=\"completed\"}[5m])))",
-          "legendFormat": "p95"
+          "legendFormat": "p95",
+          "exemplar": true
         },
         {
           "refId": "C",
           "expr": "histogram_quantile(0.99, sum by (le) (rate(run_duration_seconds_bucket{status=\"completed\"}[5m])))",
-          "legendFormat": "p99"
+          "legendFormat": "p99",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -265,7 +268,8 @@
         {
           "refId": "A",
           "expr": "histogram_quantile(0.95, sum by (le, route) (rate(http_request_duration_seconds_bucket[5m])))",
-          "legendFormat": "{{route}}"
+          "legendFormat": "{{route}}",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -311,7 +315,8 @@
         {
           "refId": "A",
           "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(llm_call_duration_seconds_bucket[5m])))",
-          "legendFormat": "{{outcome}}"
+          "legendFormat": "{{outcome}}",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -467,7 +472,8 @@
         {
           "refId": "A",
           "expr": "histogram_quantile(0.95, sum by (le, outcome) (rate(payment_call_duration_seconds_bucket[5m])))",
-          "legendFormat": "{{outcome}}"
+          "legendFormat": "{{outcome}}",
+          "exemplar": true
         }
       ],
       "fieldConfig": {

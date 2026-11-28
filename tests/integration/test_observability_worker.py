@@ -263,3 +263,23 @@ async def test_fake_services_expose_metrics_with_faults(env):
         in pay_text
     )
     assert "fake_requests_total" in llm_text
+
+
+async def test_t91_run_latency_samples_link_to_their_trace(env, spans):
+    from prometheus_client.openmetrics.exposition import generate_latest
+
+    run_id, _, api_span = await traced_run(env.pool, "Refund order #1001")
+
+    await env.loop().drive(await claim(env.pool, run_id))
+
+    text = generate_latest(REGISTRY).decode()
+    wanted = f'trace_id="{hex_trace_id(api_span)}"'
+    for metric in (
+        "run_duration_seconds_bucket",
+        "llm_call_duration_seconds_bucket",
+        "payment_call_duration_seconds_bucket",
+    ):
+        assert any(
+            line.startswith(metric) and wanted in line
+            for line in text.splitlines()
+        ), metric

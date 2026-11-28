@@ -6,13 +6,14 @@ from contextlib import asynccontextmanager
 import redis.asyncio as redis
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import REGISTRY
+from prometheus_client.exposition import choose_encoder
 
 from app import db, metrics
 from app.api import approvals, conversations, demo
 from app.config import Settings
 from app.streaming import ReplyStream
-from app.telemetry import context_from, setup_tracing, tracer
+from app.telemetry import context_from, exemplar, setup_tracing, tracer
 
 # Scrapes and probes: counted, but not worth a trace each.
 _UNTRACED = ("/metrics", "/healthz")
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         Postman) can choose the trace id it will look up later.
         """
         started = time.perf_counter()
+        link = None
         if request.url.path in _UNTRACED:
             response = await call_next(request)
         else:
@@ -67,17 +69,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 span.update_name(f"{request.method} {route}")
                 span.set_attribute("http.route", route)
                 span.set_attribute("http.status_code", response.status_code)
+                link = exemplar()  # latency sample -> this trace
         route = _route(request)
         metrics.HTTP_REQUESTS.labels(
             "api", route, request.method, str(response.status_code)
         ).inc()
         metrics.HTTP_LATENCY.labels("api", route, request.method).observe(
-            time.perf_counter() - started
+            time.perf_counter() - started, exemplar=link
         )
         return response
 
     @app.get("/metrics")
-    async def prometheus_metrics() -> Response:
+    async def prometheus_metrics(request: Request) -> Response:
         """Prometheus scrape; queue gauges are read from Postgres now."""
         pool = app.state.pool
         for status in (
@@ -97,7 +100,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "SELECT count(*) FROM approvals WHERE status = 'pending'"
             )
         )
-        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+        # OpenMetrics (asked for by Prometheus) carries exemplars.
+        encoder, content_type = choose_encoder(
+            request.headers.get("accept", "")
+        )
+        return Response(encoder(REGISTRY), media_type=content_type)
 
     @app.get("/healthz")
     async def healthz() -> JSONResponse:

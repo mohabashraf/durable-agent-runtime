@@ -122,6 +122,9 @@ services:
   # --- Observability (FR10, D25): Grafana at http://localhost:3000 -------
   prometheus:
     image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --enable-feature=exemplar-storage  # latency points -> traces
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:

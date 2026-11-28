@@ -120,8 +120,8 @@ def create_app(config: LLMConfig | None = None, sleep=asyncio.sleep):
         return {"status": "ok"}
 
     @app.get("/metrics")
-    async def prometheus_metrics():
-        return metrics_response()
+    async def prometheus_metrics(request: Request):
+        return metrics_response(request)
 
     return app
 

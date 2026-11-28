@@ -170,3 +170,31 @@ async def test_t90_demo_order_totals_are_positive_minor_units(
             )
 
     assert response.status_code == 422
+
+
+OPENMETRICS = "application/openmetrics-text; version=1.0.0"
+
+
+async def test_t91_metrics_carry_trace_exemplars_in_openmetrics(api, seeded):
+    conversation_id = await new_conversation(api)
+    sent = (await send(api, conversation_id, "hello")).json()
+
+    response = await api.get("/metrics", headers={"Accept": OPENMETRICS})
+
+    assert response.headers["content-type"].startswith(
+        "application/openmetrics-text"
+    )
+    exemplar_lines = [
+        line
+        for line in response.text.splitlines()
+        if line.startswith("http_request_duration_seconds_bucket")
+        and f'trace_id="{sent["trace_id"]}"' in line
+    ]
+    assert exemplar_lines, "no exemplar links the latency to the trace"
+
+
+async def test_t91_plain_scrapes_still_get_the_text_format(api):
+    response = await api.get("/metrics")
+
+    assert response.headers["content-type"].startswith("text/plain")
+    assert " # {" not in response.text  # exemplars only in OpenMetrics

@@ -1,7 +1,8 @@
 """Metrics shared by the fake services (FR10, D25)."""
 
-from fastapi import Response
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
+from fastapi import Request, Response
+from prometheus_client import REGISTRY, Counter
+from prometheus_client.exposition import choose_encoder
 
 FAKE_REQUESTS = Counter(
     "fake_requests_total", "Requests to a fake service", ["service", "outcome"]
@@ -13,5 +14,6 @@ FAULTS = Counter(
 )
 
 
-def metrics_response() -> Response:
-    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+def metrics_response(request: Request) -> Response:
+    encoder, content_type = choose_encoder(request.headers.get("accept", ""))
+    return Response(encoder(REGISTRY), media_type=content_type)

@@ -298,6 +298,7 @@ The common pattern: when two things can happen at the same moment, make them tak
   - Storing the context on the run is the only way to join API and worker work across a queue and across crashes.
   - Hand-written spans keep the trace shaped like the design (LLM call, policy, tool, payment, reply), not like the libraries.
 - **Pinned images:** `prom/prometheus:v2.55.1`, `grafana/grafana:11.3.1`, `grafana/tempo:2.6.1`.
+- **Exemplars (added 2026-11-29).** Latency histograms record the current trace id as an exemplar. `/metrics` sends OpenMetrics when the scraper asks for it (Prometheus does), because only that format carries exemplars. Prometheus runs with `--enable-feature=exemplar-storage`, and Grafana's Prometheus data source maps `trace_id` to Tempo. A dot on a latency graph opens the trace behind it.
 - **Rejected:**
   - Metrics only: can't show one flow end to end.
   - Auto-instrumentation: noisy spans and hidden magic to explain in a live session.

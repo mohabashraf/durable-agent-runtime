@@ -63,3 +63,13 @@ def test_installing_a_second_provider_is_refused_but_harmless(spans):
     assert provider is not None
     assert [s.name for s in spans.get_finished_spans()] == ["still-captured"]
     provider.shutdown()
+
+
+def test_exemplar_carries_the_current_trace_id(spans):
+    from app.telemetry import exemplar
+
+    with trace.get_tracer("test").start_as_current_span("x") as span:
+        inside = exemplar()
+
+    assert inside == {"trace_id": trace_id(span)}
+    assert exemplar() is None  # no span, no exemplar

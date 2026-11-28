@@ -129,3 +129,23 @@ def test_gauges_shared_by_every_process_are_scoped_to_their_owner():
             for gauge, selector in owners.items():
                 if gauge in target.get("expr", ""):
                     assert selector in target["expr"], (panel["title"], gauge)
+
+
+def test_t91_exemplars_are_stored_and_link_to_tempo():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    command = compose["services"]["prometheus"]["command"]
+    assert "--enable-feature=exemplar-storage" in command
+    datasources = yaml.safe_load(
+        (OBS / "grafana/provisioning/datasources/datasources.yml").read_text()
+    )["datasources"]
+    prometheus = next(d for d in datasources if d["uid"] == "prometheus")
+    [link] = prometheus["jsonData"]["exemplarTraceIdDestinations"]
+    assert link == {"name": "trace_id", "datasourceUid": "tempo"}
+    latency = [
+        p
+        for p in panels()
+        if "latency" in p["title"].lower() or "duration" in p["title"].lower()
+    ]
+    assert latency
+    for panel in latency:
+        assert all(t.get("exemplar") for t in panel["targets"]), panel["title"]
