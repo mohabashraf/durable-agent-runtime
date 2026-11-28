@@ -89,3 +89,9 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [ ] T51 `unit` Money is integer minor units; float amounts are rejected (A10)
 - [ ] T52 `unit` The canned failure reply stays neutral when a refund already happened (D6)
 - [ ] T53 `integration` One heartbeat query renews the leases of all of a worker's runs (D14)
+
+### Race conditions (D18–D20)
+- [ ] T54 `integration` Concurrent message inserts on one conversation get gap-free `seq` values visible in order; the A11 guard never misses a late-committing message (D18)
+- [ ] T55 `integration` Two runs refunding the same order concurrently: only the amount actually remaining is reserved; the second is rejected by policy (D19)
+- [ ] T56 `integration` A permanently failed refund releases its reservation, so the amount becomes refundable again (D19)
+- [ ] T57 `integration` A message inserted concurrently with run completion is always answered, either by another turn or by a new run (D20)

@@ -21,6 +21,9 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D14 | asyncio workers run many runs per process | Proposed | — |
 | D15 | Fake payments is a separate service with its own storage | Accepted | 2026-11-28 |
 | D16 | Forced crash points via env vars for testing | Accepted | 2026-11-28 |
+| D18 | Per-conversation message counter, not serial ids | Accepted | 2026-11-28 |
+| D19 | Reserve refund amounts under the order lock before paying | Accepted | 2026-11-28 |
+| D20 | Message insert and run completion both lock the conversation | Accepted | 2026-11-28 |
 
 ---
 
@@ -157,3 +160,25 @@ Every decision that shapes the build, with its status, reason, and the alternati
 - **Why:** It turns "we believe the window is safe" into "the test hits the window every run". It's one `if` in one place, off by default.
 - **Prior art:** failpoints and fault injection, as used by FoundationDB, CockroachDB and etcd.
 - **Rejected:** Random kills only. Broad, but they almost never hit the case that matters.
+
+---
+
+## Race conditions closed (accepted 2026-11-28)
+
+The common pattern: when two things can happen at the same moment, make them take turns on a row lock, so each sees the other's finished result, never a half-done state.
+
+### D18 — Per-conversation message counter, not serial ids
+- **Race:** A11's guard asks "is any message newer than `seen_up_to`?". `bigserial` ids are assigned at insert but become visible at commit, so a message given id 6 can commit *after* id 7. The guard sees 7, approves the refund, and the late "don't refund!" (6) is missed.
+- **Rule:** `messages.seq` comes from `conversations.last_seq`, incremented with `UPDATE … RETURNING` while holding the conversation row lock. Sequence numbers become visible in the order they were assigned, with no gaps hiding behind.
+- **Rejected:** Comparing `created_at` timestamps or serial ids. Both are assigned before commit and share the same flaw.
+
+### D19 — Reserve refund amounts under the order lock before paying
+- **Race:** two chats (or tabs) ask to refund the same $80 order. Both check "is $80 refundable?" before either pays, both pass, and $160 is refunded.
+- **Rule:** in the same fenced transaction that records the refund step as `started`, lock the order row (`SELECT … FOR UPDATE`), compute `total − (issued + reserved)`, and insert a `refunds` row with status `reserved`. Then call payments. On success it becomes `issued`; on a permanent failure it becomes `released`.
+- **Analogy:** a hotel room is held when booking starts, not when the card clears.
+- **Rejected:** Checking the remaining amount without a lock (the race above), or trusting the payment provider to reject over-refunds (it doesn't know our business rules).
+
+### D20 — Message insert and run completion both lock the conversation
+- **Race:** the worker checks "no unseen messages", and before it marks the run `completed`, the API inserts a message, sees the run still active, and creates no new run. The message is never answered.
+- **Rule:** the API's message insert and the worker's `persist_reply_and_complete` both start with `SELECT … FROM conversations WHERE id = $1 FOR UPDATE`. Either the worker goes first (run completes, the API then sees no active run and creates one) or the API goes first (the worker then sees an unseen message and runs another turn). Every message is answered.
+- **Rejected:** Re-checking for messages after completing. That narrows the gap but doesn't close it.
