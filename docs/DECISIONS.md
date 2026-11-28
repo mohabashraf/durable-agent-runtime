@@ -27,6 +27,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D21 | Fake LLM speaks the OpenAI chat-completions format | Accepted | 2026-11-28 |
 | D22 | Everything runs in Docker (Colima locally); images pinned | Accepted | 2026-11-28 |
 | D23 | An approval waives only the threshold; policy and checkpoint 2 run again on resume | Accepted | 2026-11-29 |
+| D24 | Chaos test kills workers via the Docker API from a container, in a storm window, then audits the records | Accepted | 2026-11-29 |
 
 ---
 
@@ -245,3 +246,35 @@ The common pattern: when two things can happen at the same moment, make them tak
 - **Rejected:**
   - Paying on approval without re-checking: over-pays after concurrent refunds.
   - Keeping an approval valid after the customer changed their mind: acts on a stale decision.
+
+---
+
+## Chaos test
+
+### D24 — Chaos kills workers via the Docker API from a container, in a storm window, then audits the records (Accepted 2026-11-29)
+- **Rule:** `python -m chaos` runs in a compose `chaos` service (profile `chaos`) with the Docker socket mounted, so nothing runs on the host (D22). It:
+  1. Seeds a tenant and orders for a unique batch.
+  2. Sends a seeded mix of 200 conversations through the API: refunds under and over the limit, partial refunds, bookings, greetings. A quarter write again mid-run, and several share one order.
+  3. Plays the human reviewer: approves or rejects as planned.
+  4. SIGKILLs a random worker every `CHAOS_KILL_INTERVAL` seconds (restarting it after `down_seconds`) for `CHAOS_STORM_SECONDS`.
+  5. Waits until nothing is active or pending, then audits.
+- **The audit** (`chaos/audit.py`) is a pure function over what the system recorded: the provider's ledger and the runtime's tables. Its 10 checks:
+  1. Each payment key used once.
+  2. Every payment recorded as issued.
+  3. Every issued refund was paid.
+  4. No refund left reserved.
+  5. No order refunded beyond its total.
+  6. No run unfinished and no approval pending.
+  7. Every reply saved exactly once.
+  8. Every failed run has one apology.
+  9. No customer message unanswered.
+  10. Every booking exactly once.
+  
+  Each check is unit-tested to fail on its own corruption.
+- **The overlay** `docker-compose.chaos.yml` turns on faults (LLM 429, timeout, slow, broken JSON; payments fail before and after commit), the crash failpoint at 10%, and 5 s leases.
+- **Drift found and fixed:** the first version stopped killing once all messages were *sent*. Sending takes about 2 s; the work takes about 25 s. The first real run passed with **0 kills**. The storm now lasts `storm_seconds` from the start, and a test proves kills continue after sending.
+- **Stat corrected:** Docker's `RestartCount` was reported as "failpoint restarts", but a manual restart resets it. It was replaced by `runs_reclaimed`, read from the database: runs whose `lease_epoch > 1`, i.e. resumed after a kill, a failpoint exit or an approval.
+- **Rejected:**
+  - A host-side shell script running `docker kill`: violates D22.
+  - Random kills only: they rarely hit the payment window (that's D16's failpoint).
+  - Trusting the runtime's own view of what was paid: the audit compares against the provider's ledger.

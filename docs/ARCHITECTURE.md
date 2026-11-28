@@ -624,14 +624,31 @@ app/
 services/
   fake_llm/            main.py, rules.py, faults.py
   fake_payments/       main.py, store.py
-scripts/
-  chaos.py             FR6 chaos test
-  seed.py              tenants and orders
+chaos/                 FR6 chaos test (python -m chaos)
+  scenario.py  docker.py  runner.py  audit.py
 tests/
   unit/  integration/  e2e/
 docker-compose.yml
 Dockerfile
 ```
+
+## 10b. Chaos test (FR6, D24)
+
+```
+docker compose -f docker-compose.yml -f docker-compose.chaos.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.chaos.yml run --build --rm chaos
+```
+
+`chaos/` contains `scenario.py` (the seeded traffic plan), `docker.py` (SIGKILL and restart via the Docker Engine API on the mounted socket), `runner.py` (traffic, reviewer, storm window, settle, collect) and `audit.py` (10 pure checks). It exits 1 on any failed check. Results on 2026-11-29, seeds 1 and 2:
+
+| | Seed 1 | Seed 2 |
+| --- | --- | --- |
+| Conversations / runs | 200 / 202 | 200 / 208 |
+| Refunds paid / approvals decided | 31 / 20 | 35 / 20 |
+| Workers SIGKILLed during the storm | 5 | 5 |
+| Runs reclaimed by another worker | 196 | 113 |
+| Audit (10 checks) | PASS | PASS |
+| Duration | 27 s | 24 s |
 
 ## 11. Scaling to 2,000 conversations
 

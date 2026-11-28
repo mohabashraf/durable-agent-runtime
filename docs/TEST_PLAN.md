@@ -57,7 +57,9 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T31 `e2e` With the stream missing, GET conversation still returns the reply (D4)
 
 ### FR6 — Chaos test
-- [ ] T32 `chaos` 200 conversations, random worker kills, LLM faults and forced crash points: 0 duplicate ledger entries, 0 stuck runs, exactly 1 reply per completed turn
+- [x] T32 `chaos` 200 conversations, random worker kills, LLM faults and forced crash points: 0 duplicate ledger entries, 0 stuck runs, exactly 1 reply per completed turn. *Passed on the Docker stack, seeds 1 and 2 (2026-11-29): 200 conversations, 5 SIGKILLs in a 20 s storm, faults in the LLM (429, timeout, slow, broken JSON) and payments (fail before and after commit), crash failpoint at 10%; 31-35 refunds paid, 20 approvals; 113-196 runs reclaimed by another worker; all 10 audit checks green.*
+- [x] T77 `unit` The chaos audit passes clean data and each kind of corruption fails exactly its own check (14 cases)
+- [x] T78 `integration` Chaos-lite in pytest: 16 conversations with faults, two in-process workers, audit green; the storm outlasts the sending of messages
 
 ### FR7 — Fake LLM
 - [x] T33 `unit` Keyword rules return a tool call or a text reply

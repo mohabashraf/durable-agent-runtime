@@ -63,7 +63,9 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["app", "services"]
+source = ["app", "services", "chaos"]
+# Process wiring only; the logic it calls (run_chaos) is tested.
+omit = ["chaos/__main__.py"]
 
 [tool.coverage.report]
 fail_under = 90

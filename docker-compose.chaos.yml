@@ -1,0 +1,48 @@
+# Chaos overlay (FR6, T32): faults everywhere, crash failpoint, short
+# leases so killed workers' runs come back quickly.
+#   docker compose -f docker-compose.yml -f docker-compose.chaos.yml up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.chaos.yml run --rm chaos
+services:
+  worker:
+    environment:
+      CRASH_AFTER_TOOL_CALL: "0.1"
+      LEASE_SECONDS: "5"
+      HEARTBEAT_SECONDS: "1"
+
+  fake-llm:
+    environment:
+      FAULT_RATE_RATE_LIMIT: "0.05"
+      FAULT_RATE_TIMEOUT: "0.02"
+      FAULT_RATE_SLOW: "0.05"
+      FAULT_RATE_BAD_JSON: "0.05"
+      TIMEOUT_SECONDS: "3"
+      SLOW_SECONDS: "1"
+
+  fake-payments:
+    environment:
+      FAIL_BEFORE_COMMIT_RATE: "0.05"
+      FAIL_AFTER_COMMIT_RATE: "0.05"
+      HANG_SECONDS: "2"
+
+  chaos:
+    profiles: ["chaos"]
+    build:
+      context: .
+      target: dev
+    command: python -m chaos
+    environment:
+      DATABASE_URL: postgresql://agent:agent@postgres:5432/agent
+      API_URL: http://api:8000
+      PAYMENTS_URL: http://fake-payments:8001
+      CHAOS_CONVERSATIONS: ${CHAOS_CONVERSATIONS:-200}
+      CHAOS_SEED: ${CHAOS_SEED:-1}
+      CHAOS_KILL_INTERVAL: ${CHAOS_KILL_INTERVAL:-2}
+      CHAOS_STORM_SECONDS: ${CHAOS_STORM_SECONDS:-20}
+      CHAOS_SETTLE_TIMEOUT: ${CHAOS_SETTLE_TIMEOUT:-180}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      api:
+        condition: service_started
+      worker:
+        condition: service_started
