@@ -2,6 +2,97 @@
 
 > **Status: draft for review.** Decisions D9–D16 in [DECISIONS.md](DECISIONS.md) are *Proposed* until this document is approved. Requirements live in [PRD.md](PRD.md), test cases in [TEST_PLAN.md](TEST_PLAN.md).
 
+## 0. Concepts in plain language
+
+Read this first. The rest of the document is the precise version of these five ideas.
+
+### Postgres is memory, Redis is a messenger
+
+Postgres holds everything important, forever: messages, jobs, refunds, approvals, the final answer. Redis only carries the agent's answer **word by word while it is being typed**, then forgets it a few minutes later. Nothing is copied from Postgres to Redis.
+
+```mermaid
+flowchart LR
+    cust["Customer message<br/>'Refund order #123'"] --> PG[("Postgres<br/>kept forever")]
+    llm["LLM answer, word by word<br/>'Your' 'refund' 'is' 'done'"] --> RD[("Redis<br/>kept ~5 min")]
+    RD --> screen["Customer's screen<br/>(live typing)"]
+    llm -- "when finished:<br/>full answer once" --> PG
+```
+
+If Redis breaks, the customer loses the live typing effect, not their data. The final answer is in Postgres.
+
+### Claim: "I'm taking this job"
+
+Jobs (runs) sit on a board in Postgres. A worker takes one and writes its name on it so nobody else takes it. The name is only valid for 15 seconds (the **lease**), so the worker says "still working" every 5 seconds (the **heartbeat**). If it goes silent, the name expires and another worker can take the job.
+
+```mermaid
+sequenceDiagram
+    participant A as Worker A
+    participant DB as Postgres (job board)
+    participant B as Worker B
+    A->>DB: claim job abc123 (name A, expires in 15 s)
+    B->>DB: look for jobs
+    DB-->>B: abc123 is taken, skip it
+    A->>DB: heartbeat: still working (+15 s)
+    Note over A: Worker A crashes, heartbeats stop
+    Note over DB: 15 s pass, the lease expires
+    B->>DB: look for jobs
+    DB-->>B: abc123 is free again
+    B->>DB: claim job abc123 (name B)
+```
+
+### Journal: the job's diary
+
+Before and after every step, the worker writes to the job's diary in Postgres. Whoever continues the job reads the diary first, reuses finished steps, and only retries the unfinished one.
+
+```mermaid
+flowchart TB
+    subgraph diary [Diary of job abc123]
+        s1["Step 1 · ask LLM · done<br/>'look up order #123'"]
+        s2["Step 2 · lookup_order · done<br/>$80, 2 items"]
+        s3["Step 3 · ask LLM · done<br/>'refund $80'"]
+        s4["Step 4 · refund $80 · STARTED<br/>no result yet"]
+        s1 --> s2 --> s3 --> s4
+    end
+    crash(["Worker A crashed after<br/>starting step 4"]) -.-> s4
+    s1 & s2 & s3 -. "Worker B reuses,<br/>does not redo" .-> reuse["skip"]
+    s4 -. "Worker B retries with the<br/>SAME idempotency key" .-> pay["Payment service:<br/>'already done, here is the<br/>original refund'"]
+```
+
+Result: the refund happens exactly once, even though the worker died in the middle of it.
+
+### Fenced writes: stopping a "zombie" worker
+
+A worker can *freeze* (not crash) for longer than its lease, for example during a network problem. Another worker takes over the job, and then the frozen one wakes up still believing the job is its own. To stop it, every claim gets a new **ticket number** (the epoch), and every write must show the current ticket.
+
+```mermaid
+sequenceDiagram
+    participant A as Worker A
+    participant DB as Postgres
+    participant B as Worker B
+    A->>DB: claim job abc123
+    DB-->>A: ticket #1
+    Note over A: freezes for 20 s
+    Note over DB: lease expires
+    B->>DB: claim job abc123
+    DB-->>B: ticket #2
+    B->>DB: write step 5 with ticket #2
+    DB-->>B: accepted (current ticket is #2)
+    Note over A: wakes up
+    A->>DB: write step 5 with ticket #1
+    DB-->>A: REJECTED (current ticket is #2)
+    Note over A: A knows it lost the job and stops
+```
+
+### How they fit together
+
+| Problem | Solved by |
+| --- | --- |
+| Two workers grab the same job | **Claim** (name on the job) |
+| A worker crashes and the job must continue | **Lease** expires, then the **journal** shows where to resume |
+| A finished step must not be repeated | **Journal** (reuse the recorded result) |
+| A retried refund must not pay twice | **Idempotency key** (payment service remembers it) |
+| A frozen worker wakes up and writes anyway | **Fenced writes** (old ticket rejected) |
+
 ## 1. Components
 
 ```mermaid
