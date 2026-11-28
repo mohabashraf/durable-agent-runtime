@@ -1,0 +1,26 @@
+[project]
+name = "durable-agent-runtime"
+version = "0.1.0"
+description = "Durable AI agent runtime with crash-safe tools, approvals and streaming"
+requires-python = ">=3.12"
+
+[tool.ruff]
+# PEP 8: limit all lines to a maximum of 79 characters.
+line-length = 79
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle errors (PEP 8)
+    "W",  # pycodestyle warnings (PEP 8)
+    "F",  # pyflakes: unused imports, undefined names
+    "I",  # isort: PEP 8 import grouping and order
+    "N",  # pep8-naming: snake_case, CapWords, UPPER_CASE
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"

@@ -26,6 +26,8 @@ Python 3.12, FastAPI, asyncpg (Postgres), redis-py asyncio (Redis Streams), http
 
 ## Conventions
 
+- **Follow PEP 8.** It's enforced by ruff (config in `pyproject.toml`): 79-character lines, snake_case functions and variables, CapWords classes, UPPER_CASE constants, and imports grouped stdlib / third-party / local. Run `ruff check --fix . && ruff format .` before every commit. CI fails on violations.
+- Decisions live in `docs/DECISIONS.md`. A new design choice gets an entry (decision, why, rejected alternatives) in the same commit as the code.
 - Money is integer minor units. Never use floats.
 - Every worker DB write goes through the fenced helper. No raw UPDATEs on `runs` or `run_steps` outside it.
 - Fault injection is controlled through env vars, so tests can turn it on and off.
