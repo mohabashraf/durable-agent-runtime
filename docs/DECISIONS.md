@@ -25,6 +25,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 | D19 | Reserve refund amounts under the order lock before paying | Accepted | 2026-11-28 |
 | D20 | Message insert and run completion both lock the conversation | Accepted | 2026-11-28 |
 | D21 | Fake LLM speaks the OpenAI chat-completions format | Accepted | 2026-11-28 |
+| D22 | Everything runs in Docker (Colima locally); images pinned | Accepted | 2026-11-28 |
 
 ---
 
@@ -69,7 +70,7 @@ Every decision that shapes the build, with its status, reason, and the alternati
 - **Why:** The customer is never left in silence. The wording is neutral, so it never contradicts a refund that already happened.
 
 ### D7 — PEP 8 enforced with ruff
-- **Rule:** `ruff check` (pycodestyle E/W, pyflakes F, isort I, pep8-naming N) and `ruff format`, with a 79-character line length as PEP 8 specifies. Pre-commit runs both locally and CI runs both on every push.
+- **Rule:** `ruff check` (pycodestyle E/W, pyflakes F, isort I, pep8-naming N) and `ruff format`, with a 79-character line length as PEP 8 specifies. Both run inside the `tests` container (`docker compose run --rm tests ruff check .`) and in CI on every push. No local pre-commit hook (D22).
 - **Why:** One fast tool replaces flake8, isort and black. Reviewers see a consistent style.
 
 ### D8 — Public repo; the assignment brief is not committed
@@ -197,3 +198,21 @@ The common pattern: when two things can happen at the same moment, make them tak
   - Because `arguments` is a string, the brief's "invalid tool-call JSON" fault is genuinely malformed JSON (`"{\"order_id\": 12"`), just like real models produce.
 - **Cost:** about 30 more lines in the fake than a custom format.
 - **Rejected:** A custom `/generate` format: slightly less code, but unrealistic and not swappable.
+
+---
+
+## Tooling
+
+### D22 — Everything runs in Docker (Colima locally); images pinned (Accepted 2026-11-28)
+- **Rule:** No local toolchain. No virtualenv, local Python packages, or host-side Postgres or Redis.
+  - Services, tests and lint all run in containers: `docker compose up`, `docker compose run --rm tests`, `docker compose run --rm tests ruff check .`.
+  - The `tests` service (compose profile `test`) uses the Dockerfile's `dev` stage and mounts the repo.
+  - Postgres and Redis publish no host ports; only the api exposes 8000.
+  - CI runs the same compose commands, so local and CI behave identically.
+  - Locally the Docker engine is Colima.
+- **Pinned images:** `postgres:16.4-alpine` and `redis:7.2.5-alpine`, not floating tags, so builds are reproducible. (A floating-tag image was also left corrupt in the local cache after a Colima disk fault on 2026-11-28; pinning sidestepped it.)
+- **Classic builder:** Colima here has no buildx, so the Dockerfile puts the `dev` stage before `runtime`. The classic builder builds every stage up to the target, in file order.
+- **Why:** One environment for everyone, including reviewers running `docker compose up`. No host conflicts (a local Redis already uses 6379). "Works on my machine" can't diverge from CI.
+- **Rejected:**
+  - A local virtualenv plus a pre-commit hook: a second environment that can drift.
+  - Exposing database ports to the host: conflicts, and not needed.

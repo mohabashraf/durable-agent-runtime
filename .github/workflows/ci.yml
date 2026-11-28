@@ -1,0 +1,20 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test image
+        run: docker compose --profile test build tests
+      - name: Lint (PEP 8)
+        run: docker compose run --rm tests sh -c "ruff check . && ruff format --check ."
+      - name: Tests with coverage gate
+        run: docker compose run --rm tests pytest --cov --cov-report=term-missing
+      - name: Stop services
+        if: always()
+        run: docker compose --profile test down -v

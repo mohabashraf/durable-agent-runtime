@@ -6,10 +6,10 @@ Every requirement and assumption in [PRD.md](PRD.md) maps to at least one test c
 
 | Level | What it exercises | Real dependencies | Runs in |
 | --- | --- | --- | --- |
-| **unit** | Pure logic: policy checks, replay decisions, retry/backoff, fake LLM rules | None (no I/O) | `pytest -m unit`, CI |
-| **integration** | One component against real Postgres and Redis: claiming, leases, fencing, journal, streams | Postgres, Redis (compose) | `pytest -m integration`, CI |
-| **e2e** | API → worker → fake LLM / fake payments, full flows | Whole compose stack | `pytest -m e2e` |
-| **chaos** | Many conversations, worker kills, faults on; audits the ledger | Whole compose stack | `scripts/chaos.py` |
+| **unit** | Pure logic: policy checks, replay decisions, retry/backoff, fake LLM rules | None (no I/O) | `docker compose run --rm tests pytest -m unit`, CI |
+| **integration** | One component against real Postgres and Redis: claiming, leases, fencing, journal, streams | Postgres, Redis (compose) | `docker compose run --rm tests pytest -m integration`, CI |
+| **e2e** | API → worker → fake LLM / fake payments, full flows | Whole compose stack | `docker compose run --rm tests pytest -m e2e` |
+| **chaos** | Many conversations, worker kills, faults on; audits the ledger | Whole compose stack | `docker compose run --rm tests python scripts/chaos.py` |
 
 Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` and epoch checks are only meaningful against real Postgres.
 

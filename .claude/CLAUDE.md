@@ -7,12 +7,17 @@ The source of truth for scope and decisions is `docs/PRD.md`. Read it before cha
 - **No agent or workflow frameworks.** Don't use LangChain, LangGraph, Temporal, Celery workflows, or anything that orchestrates or provides durable execution. The agent loop and the run state handling are written by hand.
 - **No real LLM provider calls.** The runtime calls the fake LLM service over HTTP only.
 - `docker compose up` must start everything: Postgres, Redis, api, worker ×3, fake-llm, fake-payments.
+- **Nothing runs on the host** (D22). No venv and no local pip/pytest/ruff. Docker engine is Colima (`colima start`).
+  - Tests: `docker compose run --rm tests` (pytest + coverage gate)
+  - One test: `docker compose run --rm tests pytest -q tests/unit/test_config.py`
+  - Lint: `docker compose run --rm tests sh -c "ruff check --fix . && ruff format ."`
+  - Stack: `docker compose up --build`
 - The commit history is reviewed, so commit in small, meaningful steps.
 - The author must explain and live-edit every line in the interview. Prefer plain, readable code over clever abstractions.
 
 ## Stack
 
-Python 3.12, FastAPI, asyncpg (Postgres), redis-py asyncio (Redis Streams), httpx, pytest.
+Python 3.12, FastAPI, asyncpg (Postgres), redis-py asyncio (Redis Streams), httpx, pytest. Images: `postgres:16.4-alpine`, `redis:7.2.5-alpine` (pinned).
 
 ## Core invariants (don't break these)
 
@@ -32,10 +37,11 @@ Python 3.12, FastAPI, asyncpg (Postgres), redis-py asyncio (Redis Streams), http
 - **Never mock Postgres or Redis** for claiming, leases, fencing, journal or streams. Test them against the real services from docker compose. Mock only at true external boundaries (fake LLM and fake payments HTTP) in unit tests.
 - **Test the failure paths deliberately**: crashes between steps, stale epochs, 429s, timeouts, invalid JSON, boundaries (refund exactly at the limit). The happy path is the easy part.
 - Tests are deterministic: seed randomness and inject clocks. No `sleep`-based assertions; poll with a timeout.
+- **Prove a test can fail.** For a test guarding a race or invariant, remove the guard briefly and confirm the test goes red (mutation check). A test that passes either way protects nothing.
 
 ## Conventions
 
-- **Follow PEP 8.** It's enforced by ruff (config in `pyproject.toml`): 79-character lines, snake_case functions and variables, CapWords classes, UPPER_CASE constants, and imports grouped stdlib / third-party / local. Run `ruff check --fix . && ruff format .` before every commit. CI fails on violations.
+- **Follow PEP 8.** It's enforced by ruff (config in `pyproject.toml`): 79-character lines, snake_case functions and variables, CapWords classes, UPPER_CASE constants, and imports grouped stdlib / third-party / local. Run the lint command above (in Docker) before every commit. CI fails on violations.
 - Decisions live in `docs/DECISIONS.md`. A new design choice gets an entry (decision, why, rejected alternatives) in the same commit as the code.
 - Money is integer minor units. Never use floats.
 - Every worker DB write goes through the fenced helper. No raw UPDATEs on `runs` or `run_steps` outside it.
