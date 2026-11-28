@@ -1,0 +1,392 @@
+# Architecture
+
+> **Status: draft for review.** Decisions D9–D16 in [DECISIONS.md](DECISIONS.md) are *Proposed* until this document is approved. Requirements live in [PRD.md](PRD.md), test cases in [TEST_PLAN.md](TEST_PLAN.md).
+
+## 1. Components
+
+```mermaid
+flowchart LR
+    client([Client])
+    subgraph runtime [Our runtime]
+        api[api<br/>FastAPI]
+        w1[worker 1]
+        w2[worker 2]
+        w3[worker 3]
+        pg[(Postgres<br/>all durable state<br/>+ run queue)]
+        rd[(Redis<br/>token streams only)]
+    end
+    subgraph external [Behaves like external services]
+        llm[fake-llm<br/>OpenAI-style API]
+        pay[fake-payments<br/>own SQLite]
+    end
+
+    client -- "POST message / GET state / approvals" --> api
+    api -- "SSE tokens" --> client
+    api -- "insert message, create run" --> pg
+    api -- "XREAD" --> rd
+    w1 & w2 & w3 -- "claim, journal, fenced writes" --> pg
+    w1 & w2 & w3 -- "XADD tokens" --> rd
+    w1 & w2 & w3 -- "chat completions (stream)" --> llm
+    w1 & w2 & w3 -- "POST /refunds + Idempotency-Key" --> pay
+```
+
+| Container | Role | Scales by |
+| --- | --- | --- |
+| `postgres` | Source of truth for every durable fact; the `runs` table is the queue (D9) | Vertical; read replicas later |
+| `redis` | Ephemeral token streams for SSE (D4) | Single node is enough here |
+| `api` | HTTP API and SSE; stateless | More replicas behind a load balancer |
+| `worker` ×3 | Runs the agent loop; asyncio, up to 50 runs each (D14) | More replicas; no coordination needed |
+| `fake-llm` | Rule-based LLM with streaming and fault injection (FR7) | — |
+| `fake-payments` | External payment API with idempotency keys and failure modes (FR8, D15) | — |
+
+**Two kinds of side effects, two mechanisms:**
+- **Local** (`book_appointment`, writes to our Postgres): the effect and the step's completion commit in **one transaction**, so it is exactly-once with no keys needed.
+- **External** (`issue_refund` through fake-payments): it can't share our transaction, so we use **intent first, then the call with an idempotency key, then record** (D3, section 4).
+
+## 2. Data model
+
+```sql
+CREATE TABLE tenants (
+    id                      text PRIMARY KEY,
+    refund_approval_limit   bigint NOT NULL,          -- minor units (A10)
+    allowed_tools           text[] NOT NULL
+);
+
+CREATE TABLE orders (                                  -- seeded fake data (A9)
+    id          text PRIMARY KEY,
+    tenant_id   text NOT NULL REFERENCES tenants,
+    customer    text NOT NULL,
+    total       bigint NOT NULL
+);
+
+CREATE TABLE conversations (
+    id          uuid PRIMARY KEY,
+    tenant_id   text NOT NULL REFERENCES tenants,
+    last_seq    bigint NOT NULL DEFAULT 0              -- per-conversation message counter
+);
+
+CREATE TABLE messages (
+    id                  bigserial PRIMARY KEY,
+    conversation_id     uuid NOT NULL REFERENCES conversations,
+    seq                 bigint NOT NULL,               -- commit-ordered within conversation
+    role                text NOT NULL,                 -- customer | assistant
+    content             text NOT NULL,
+    client_message_id   text,                          -- dedupe key (A7)
+    run_id              uuid,                          -- set on assistant replies
+    step_seq            int,                           -- the step that produced the reply
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (conversation_id, seq),
+    UNIQUE (conversation_id, client_message_id),
+    UNIQUE (run_id, step_seq)                          -- one persisted reply per step
+);
+
+CREATE TABLE runs (
+    id                  uuid PRIMARY KEY,
+    conversation_id     uuid NOT NULL REFERENCES conversations,
+    status              text NOT NULL,   -- queued | running | waiting_approval | completed | failed
+    lease_owner         text,
+    lease_expires_at    timestamptz,
+    lease_epoch         bigint NOT NULL DEFAULT 0,     -- fencing token (D11)
+    created_at          timestamptz NOT NULL DEFAULT now(),
+    updated_at          timestamptz NOT NULL DEFAULT now()
+);
+-- A3 / A11: at most one active run per conversation
+CREATE UNIQUE INDEX one_active_run ON runs (conversation_id)
+    WHERE status IN ('queued', 'running', 'waiting_approval');
+CREATE INDEX runs_claimable ON runs (status, lease_expires_at);
+
+CREATE TABLE run_steps (                               -- the journal (D10)
+    run_id          uuid NOT NULL REFERENCES runs,
+    seq             int NOT NULL,
+    kind            text NOT NULL,    -- llm | tool | approval
+    status          text NOT NULL,    -- started | completed | failed | superseded
+    input           jsonb NOT NULL,
+    output          jsonb,
+    seen_up_to      bigint,           -- newest message seq the LLM saw (A11)
+    attempts        int NOT NULL DEFAULT 0,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    completed_at    timestamptz,
+    PRIMARY KEY (run_id, seq)
+);
+
+CREATE TABLE approvals (
+    id          uuid PRIMARY KEY,
+    run_id      uuid NOT NULL REFERENCES runs,
+    step_seq    int NOT NULL,
+    tenant_id   text NOT NULL REFERENCES tenants,
+    order_id    text NOT NULL,
+    amount      bigint NOT NULL,
+    status      text NOT NULL,    -- pending | approved | rejected
+    decided_at  timestamptz,
+    UNIQUE (run_id, step_seq)
+);
+
+CREATE TABLE refunds (                                  -- our record; reserves amounts (FR9)
+    run_id          uuid NOT NULL,
+    step_seq        int NOT NULL,
+    order_id        text NOT NULL REFERENCES orders,
+    amount          bigint NOT NULL,
+    status          text NOT NULL,   -- reserved | issued | released
+    payment_ref     text,
+    PRIMARY KEY (run_id, step_seq)
+);
+
+CREATE TABLE appointments (                             -- local side effect
+    run_id      uuid NOT NULL,
+    step_seq    int NOT NULL,
+    tenant_id   text NOT NULL,
+    slot        timestamptz NOT NULL,
+    PRIMARY KEY (run_id, step_seq)                      -- exactly-once by construction
+);
+```
+
+**Why these choices:**
+- **`messages.seq` from `conversations.last_seq`, not `bigserial`.** Serial ids are handed out at insert time but become visible at commit time, so a lower id can appear *after* a higher one. The A11 guard compares "newest message" against `seen_up_to` and would miss such a message. A per-conversation counter, incremented under the conversation row lock, is ordered by commit.
+- **`refunds` with `reserved` status.** Two conversations refunding the same order at once could both pass the "remaining amount" check. Reserving the amount under the order row lock *before* calling payments closes the race.
+- **Plain `schema.sql`, applied idempotently on startup.** No migration tool for a take-home; noted as a next step.
+
+### Run lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued: customer message
+    queued --> running: worker claims (epoch + 1)
+    running --> queued: lease expires (worker died)
+    running --> waiting_approval: refund over limit
+    waiting_approval --> queued: approved / rejected
+    running --> completed: reply persisted
+    running --> failed: retries or step cap (canned reply)
+    completed --> [*]
+    failed --> [*]
+```
+
+### Step lifecycle
+
+`started → completed | failed | superseded`. A step is written as `started` **before** its effect, and `completed` with its output after. `superseded` marks a side-effecting decision discarded because a newer customer message arrived (A11).
+
+## 3. Claiming, leases and fencing (D9, D11)
+
+**Claim:** one statement, only up to free slots.
+```sql
+UPDATE runs SET status = 'running',
+                lease_owner = $worker,
+                lease_epoch = lease_epoch + 1,
+                lease_expires_at = now() + interval '15 seconds'
+WHERE id IN (
+    SELECT id FROM runs
+    WHERE status = 'queued'
+       OR (status = 'running' AND lease_expires_at < now())
+    ORDER BY created_at
+    LIMIT $free_slots
+    FOR UPDATE SKIP LOCKED)
+RETURNING id, lease_epoch;
+```
+
+**Heartbeat:** every 5 s, one statement for all of a worker's runs.
+```sql
+UPDATE runs SET lease_expires_at = now() + interval '15 seconds'
+WHERE id = ANY($run_ids) AND lease_owner = $worker
+RETURNING id, lease_epoch;
+```
+A run missing from the result has been lost. Its task is cancelled at once.
+
+**Fenced write:** every worker transaction starts with
+```sql
+SELECT 1 FROM runs WHERE id = $run AND lease_epoch = $my_epoch FOR UPDATE;
+```
+No row means another worker took over, so the transaction aborts with `LeaseLost`. This stops a paused "zombie" worker (GC pause, network partition) from writing after its lease was reclaimed. All worker writes go through one helper that does this, and there are no raw updates elsewhere.
+
+**Timings:** a 15 s lease and a 5 s heartbeat tolerate two missed beats. A dead worker's runs resume after about 15–20 s.
+
+## 4. The worker loop
+
+```python
+async def drive(run, epoch):
+    journal = await load_steps(run.id)              # replay source (D10)
+    while journal.step_count < MAX_STEPS:           # A8
+        step = journal.unfinished() or None         # resume a 'started' step
+
+        # 1. LLM decision (replayed if already recorded)
+        decision = journal.last_llm_output()
+        if decision is None or decision.consumed:
+            messages = await load_messages(run.conversation_id)   # checkpoint 1
+            decision = await llm_step(run, epoch, messages)       # streams tokens
+            # records output + seen_up_to
+
+        # 2. Text reply
+        if decision.is_text:
+            if await has_unseen_messages(run, decision.seen_up_to):  # checkpoint 3
+                continue                                   # another LLM turn
+            await persist_reply_and_complete(run, epoch, decision)
+            return
+
+        # 3. Tool call
+        error = validate(decision.tool_call, tenant)       # schema, allowlist (A12)
+        error = error or policy_check(decision.tool_call, journal, tenant)  # FR9
+        if error:
+            await record_tool_error(run, epoch, error)     # LLM sees it next turn
+            continue
+        if is_side_effecting(decision.tool_call):
+            if await has_unseen_messages(run, decision.seen_up_to):  # checkpoint 2
+                await mark_superseded(run, epoch, decision)
+                continue
+            if needs_approval(decision.tool_call, tenant):  # amount > limit (A2)
+                if not await approval_decided(run, decision):
+                    await park_for_approval(run, epoch, decision)  # releases lease
+                    return
+        await execute_tool_step(run, epoch, decision)      # intent → call → record
+    await fail_with_canned_reply(run, epoch)                # D6
+```
+
+### Executing a side-effecting step (the crash-safe core)
+
+```mermaid
+sequenceDiagram
+    participant W as worker
+    participant DB as Postgres
+    participant P as fake-payments
+    W->>DB: TX: step(seq=7) = started, reserve refund (fenced)
+    W->>P: POST /refunds, Idempotency-Key: run:7
+    P-->>W: 200 {refund_id}
+    Note over W: crash here = the dangerous window
+    W->>DB: TX: step(seq=7) = completed, refund = issued (fenced)
+    Note over W,P: On resume, the new worker finds step 7 'started'<br/>and re-sends the SAME key: P returns the original refund
+```
+
+| Crash point | Next worker sees | Does | Result |
+| --- | --- | --- | --- |
+| Before intent | No step | Executes normally | One refund |
+| After intent, before call | `started` | Calls with the same key | One refund |
+| After call, before record | `started` | Same key; payments returns the original | One refund |
+| After record | `completed` | Reuses the recorded output | One refund |
+
+### LLM calls
+- httpx with a 30 s timeout. 429s honour `Retry-After`; other failures use exponential backoff with full jitter (0.5 s, 1 s, 2 s).
+- Up to 3 attempts per LLM step (A8), counted in `run_steps.attempts`, so a crash mid-retry doesn't reset the count.
+- Invalid tool JSON counts as a failed attempt and is sent back to the model with the parse error (A12).
+
+### Approval resume
+`park_for_approval` writes, in one fenced transaction: the approval row (`pending`), an `approval` step (`started`), the run as `waiting_approval`, and a cleared lease. `POST /approvals/{id}` moves the approval to `approved` or `rejected` and the run to `queued`, also in one transaction. The resuming worker completes the approval step with the decision. If approved, it executes the refund (after checkpoint 2). If rejected, it records a tool error ("rejected by a human") for the LLM.
+
+### Race: a message arrives while the run is completing
+The API's message insert and the worker's `persist_reply_and_complete` both lock the **conversation row**. Either the worker sees the new message and loops (checkpoint 3), or the run completes first and the API, finding no active run, creates a new one. There is no gap in which a message is left unanswered.
+
+## 5. Streaming (D4, D13)
+
+- **Stream key** `run:{run_id}`. Entries are `{type, attempt, data}` with `type ∈ token | reset | done`.
+- The worker `XADD`s each token as the LLM streams it. A worker resuming a run whose stream has tokens from an earlier attempt first writes `reset`.
+- On completion the worker writes `done` with the persisted message id, then `EXPIRE run:{id} 300`.
+- `GET /conversations/{id}/stream` (SSE) finds the active run and `XREAD BLOCK`s from `Last-Event-ID` (or `0`). Each SSE `id:` is the Redis entry id, so reconnects replay without duplicates.
+- If Redis has lost the stream, the client falls back to `GET /conversations/{id}`. The reply is always in Postgres.
+
+## 6. Guardrails (D12, FR9)
+
+The LLM proposes and `policy.py` decides. These are pure functions, unit-tested case by case (T40–T45).
+
+| Check | Rule |
+| --- | --- |
+| Schema | Tool arguments parse and match the tool's JSON schema |
+| Allowlist | Tool name is in `tenants.allowed_tools` |
+| Grounding | `order_id` appears in a completed `lookup_order` output **in this run** |
+| Ownership | Order's `tenant_id` equals the run's tenant |
+| Amount | `0 < amount ≤ total − (issued + reserved refunds)` |
+| Approval | `amount > refund_approval_limit` → human approval, no exceptions |
+| Budget | At most 10 steps per run |
+
+Customer text never reaches these checks as instructions. It can only influence what the LLM *proposes*.
+
+## 7. Fake services
+
+### fake-llm (FR7)
+- **API:** `POST /v1/chat/completions`, OpenAI-compatible (`messages`, `tools`, `stream: true` → `delta` chunks). *Proposed; awaiting confirmation.*
+- **Rules:** keyword-driven on the conversation so far:
+  - "refund" + an order id → `lookup_order` → `issue_refund` → text
+  - "appointment" → `book_appointment` → text
+  - anything else → text
+- **Variation:** random phrasing and occasionally an extra `lookup_order`. A `SEED` env var makes it reproducible in tests.
+- **Faults** (env rate, or forced per request with `X-Fault`): `slow`, `timeout`, `rate_limit` (429 + `Retry-After`), `bad_json`.
+
+### fake-payments (FR8, D15)
+- `POST /refunds` with `Idempotency-Key`, `{order_id, amount}` → `{refund_id}`. A repeated key returns the stored response.
+- `GET /ledger` → all refunds (chaos audit).
+- **Faults:** `FAIL_BEFORE_COMMIT_RATE`, `FAIL_AFTER_COMMIT_RATE` (commits, then 500 or hangs), `LATENCY_MS`.
+- Storage: SQLite on a Docker volume. The runtime has no access to it.
+
+## 8. API
+
+All endpoints require `X-Tenant-Id` (A1). Resources of other tenants return 404.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/conversations` | Create a conversation |
+| `POST` | `/conversations/{id}/messages` | Send a customer message (`client_message_id` required); returns message and run id |
+| `GET` | `/conversations/{id}` | Messages, current run, its status and steps |
+| `GET` | `/conversations/{id}/stream` | SSE reply stream (`token`, `reset`, `done`) |
+| `GET` | `/approvals?status=pending` | Pending approvals for the tenant |
+| `POST` | `/approvals/{id}` | `{"decision": "approve" \| "reject"}`; 409 if already decided |
+| `GET` | `/healthz` | Liveness |
+
+## 9. Configuration
+
+| Variable | Default | Used by |
+| --- | --- | --- |
+| `DATABASE_URL`, `REDIS_URL` | compose values | api, worker |
+| `WORKER_SLOTS` | 50 | worker |
+| `LEASE_SECONDS` / `HEARTBEAT_SECONDS` | 15 / 5 | worker |
+| `MAX_STEPS` / `LLM_MAX_ATTEMPTS` | 10 / 3 | worker |
+| `CRASH_AFTER_TOOL_CALL` | 0 | worker (D16, tests only) |
+| `FAULT_RATE_*`, `SEED` | 0 / random | fake-llm |
+| `FAIL_BEFORE_COMMIT_RATE`, `FAIL_AFTER_COMMIT_RATE`, `LATENCY_MS` | 0 | fake-payments |
+
+## 10. Repository layout
+
+```
+app/
+  config.py            settings from env
+  db.py                pool, schema bootstrap, fenced transaction helper
+  schema.sql
+  api/
+    main.py            FastAPI app
+    conversations.py   messages, state, SSE
+    approvals.py
+  worker/
+    main.py            claim loop, slots, heartbeat
+    loop.py            drive(): the agent loop
+    journal.py         load / replay / record steps
+  agent/
+    llm_client.py      HTTP client, retries, backoff
+    tools.py           lookup_order, issue_refund, book_appointment
+    policy.py          guardrails (pure)
+  streaming.py         Redis Streams publish / read
+services/
+  fake_llm/            main.py, rules.py, faults.py
+  fake_payments/       main.py, store.py
+scripts/
+  chaos.py             FR6 chaos test
+  seed.py              tenants and orders
+tests/
+  unit/  integration/  e2e/
+docker-compose.yml
+Dockerfile
+```
+
+## 11. Scaling to 2,000 conversations
+
+- **Workers:** at 50 slots each, 40 worker processes saturate 2,000 *running* conversations. Most runs spend their time waiting for a customer or an approval, so in practice far fewer are needed.
+- **Postgres:** claims and heartbeats are batched; the load is tens of small queries per second. `runs_claimable` keeps claims an index scan.
+- **Redis:** thousands of short streams with TTLs is comfortable for one node.
+- **Next steps:**
+  - Per-tenant fairness and concurrency caps at claim time, so one noisy tenant can't starve the rest.
+  - An LLM rate limiter (token bucket per provider and tenant).
+  - `LISTEN/NOTIFY` as a wake-up hint to cut claim latency.
+  - Archiving finished journals.
+  - Metrics and tracing per run.
+  - Customer cancel.
+  - An approval-expiry sweeper.
+
+## 12. Open questions for this review
+
+1. Confirm D9, D13, D14, D15 (infrastructure).
+2. Fake LLM format: OpenAI-compatible or custom?
+3. Confirm D10, D11 (journal, leases and fencing) and D12, D16 (guardrails, forced crash points).
+4. Anything in the schema, loop or API you would change?
