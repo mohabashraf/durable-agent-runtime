@@ -1,6 +1,6 @@
 # Design: durable AI agent runtime
 
-Python 3.12, FastAPI, Postgres, Redis, everything in Docker. The full reasoning is in [DECISIONS.md](DECISIONS.md) (D1–D26), assumptions A1–A12 are in [PRD.md](PRD.md), and the 94 test cases are in [TEST_PLAN.md](TEST_PLAN.md). **Proof:** 443 tests at 100% line and branch coverage; deliberate-bug (mutation) checks on every guard; and a chaos run of 200 conversations with workers SIGKILLed and faults everywhere, which passed all 10 audit checks: no duplicate payment, no lost reply, no stuck run.
+Python 3.12, FastAPI, Postgres, Redis, everything in Docker. The full reasoning is in [DECISIONS.md](DECISIONS.md) (D1–D26), assumptions A1–A12 are in [PRD.md](PRD.md), and the 95 test cases are in [TEST_PLAN.md](TEST_PLAN.md). **Proof:** 444 tests at 100% line and branch coverage; deliberate-bug (mutation) checks on every guard; and a chaos run of 200 conversations with workers SIGKILLed and faults everywhere, which passed all 10 audit checks: no duplicate payment, no lost reply, no stuck run.
 
 **Demo:** a Postman collection ([postman/](../postman/)) with 11 folders, one per PRD area, and 60 requests that each name the test case they demonstrate. It walks through a reply, a refund, a resent message, an approval approved and rejected, prompt injection and tenant isolation, "never mind", provider faults and observability. Each request asserts its outcome and points to the Grafana panel to watch and the trace to open. Newman runs it green in Docker, so the demo can't silently rot.
 

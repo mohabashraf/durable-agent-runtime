@@ -60,7 +60,7 @@ Open http://localhost:3000.
 ## Test it
 
 ```bash
-docker compose run --rm tests                                  # 443 tests, 100% coverage gate
+docker compose run --rm tests                                  # 444 tests, 100% coverage gate
 docker compose run --rm tests sh -c "ruff check . && ruff format --check ."   # PEP 8
 ```
 
@@ -89,4 +89,4 @@ docs/           DESIGN (2 pages), PRD, ARCHITECTURE, DECISIONS, TEST_PLAN
 | [docs/PRD.md](docs/PRD.md) | Requirements FR1–FR11 and assumptions A1–A12 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, schema, loop, streaming, API, observability |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 26 decisions with reasons, rejected alternatives and what drifted |
-| [docs/TEST_PLAN.md](docs/TEST_PLAN.md) | 94 test cases traced to the PRD, all passing |
+| [docs/TEST_PLAN.md](docs/TEST_PLAN.md) | 95 test cases traced to the PRD, all passing |

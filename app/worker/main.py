@@ -89,9 +89,13 @@ class Worker:
         lost = {claim.run_id for claim in claims} - held
         metrics.LEASES_LOST.inc(len(lost))
         for run_id in lost:
+            entry = self._running.get(run_id)
+            if entry is None:
+                # Finished while the heartbeat was in flight: nothing to
+                # cancel (and not a lost lease from our point of view).
+                continue
             log.warning("lost lease on run %s, cancelling", run_id)
-            _, task = self._running[run_id]
-            task.cancel()
+            entry[1].cancel()
         return lost
 
     async def run(self, stop: asyncio.Event) -> None:

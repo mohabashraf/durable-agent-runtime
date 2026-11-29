@@ -147,6 +147,8 @@ Every decision that shapes the build, with its status, reason, and the alternati
 ### D14 — asyncio workers run many runs per process
 - **Why:** Runs spend almost all their time waiting on the LLM or tools. One process can drive hundreds of runs, so about 10 workers cover 2,000 conversations. Each worker sends one batched heartbeat per tick.
 
+- **Race found by CI (2026-11-29):** the heartbeat snapshots the runs it holds, awaits the query, then cancels the lost ones. A run finishing *during* that await had already left the table, so the lookup raised `KeyError` and would have crashed the worker's run loop. Local runs never hit it; CI's timing did, in the chaos-lite test. A test now forces the interleaving (T95), and a finished run is simply skipped.
+
 ### D15 — Fake payments is a separate service with its own storage (Accepted 2026-11-28)
 - **Brief:** "`issue_refund` can write to a table, but it must behave like an external payment API that you don't control." A real provider lives elsewhere, can't join our transaction, and can time out or succeed while its answer is lost.
 - **Why not a table in our Postgres:** we could then commit the "payment" and the journal step in one transaction. The dangerous window would vanish and the tests would pass while proving nothing, because that's impossible with Stripe.

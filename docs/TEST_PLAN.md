@@ -136,6 +136,9 @@ Concurrency, locking and fencing are never tested against mocks. `SKIP LOCKED` a
 - [x] T93 `unit` Known label combinations are exported at 0 from process start (checked in a fresh process), so rate()/increase() work from the first event
 - [x] T94 `unit` Tempo streams TraceQL search over HTTP and Alloy rediscovers containers every 5 s (both found missing on the live stack)
 
+### Found by CI (D14)
+- [x] T95 `integration` A run that finishes while a heartbeat query is in flight doesn't crash the heartbeat (it was reported lost with no task left to cancel). *Found when CI's timing hit it in the chaos-lite test; reproduced deterministically before the fix.*
+
 ### FR11 — Postman collection (D26)
 - [x] T88 `unit` The collection is valid; every folder and request has a description naming its case, and every request has assertions
 - [x] T89 `e2e` Newman runs the whole collection green against the stack, in Docker. *60 requests, 74 assertions, green 3 runs in a row.*

@@ -186,3 +186,42 @@ async def test_default_worker_id_is_unique_per_worker(pool):
     second = Worker(pool, settings(), BlockingDriver())
 
     assert first.worker_id != second.worker_id
+
+
+async def test_run_finishing_during_the_heartbeat_does_not_crash_it(
+    pool, monkeypatch
+):
+    # Race found in CI: a run completes (and leaves the worker's table)
+    # while the heartbeat query is in flight. The heartbeat then sees it
+    # as "not held" and must not trip over the missing entry.
+    import app.worker.main as worker_main
+
+    [run_id] = await make_runs(pool, 1)
+    finish = asyncio.Event()
+
+    async def completes_on_signal(claim):
+        await finish.wait()
+        async with fenced(pool, claim) as conn:
+            await conn.execute(
+                "UPDATE runs SET status = 'completed' WHERE id = $1",
+                claim.run_id,
+            )
+
+    real_heartbeat = worker_main.heartbeat
+
+    async def heartbeat_while_run_finishes(*args, **kwargs):
+        finish.set()  # the run completes during the heartbeat ...
+        for _ in range(50):
+            await asyncio.sleep(0)
+        return await real_heartbeat(*args, **kwargs)  # ... and is gone
+
+    monkeypatch.setattr(worker_main, "heartbeat", heartbeat_while_run_finishes)
+    worker = Worker(pool, settings(), completes_on_signal, worker_id="w1")
+    await worker.claim_once()
+    await settle()
+
+    lost = await worker.heartbeat_once()
+
+    assert lost == {run_id}  # reported, but nothing left to cancel
+    assert worker.free_slots == 3
+    await worker.shutdown()
