@@ -21,7 +21,8 @@ def test_design_doc_fits_two_pages_and_answers_the_brief():
         "## 6. What I chose not to do",
     ):
         assert topic in text, topic
-    assert "Postman" in text and "Newman" in text  # the demo is part of the submission
+    # The Postman demo is part of the submission.
+    assert "Postman" in text and "Newman" in text
 
 
 def test_readme_shows_how_to_run_try_watch_and_test():
